@@ -1,0 +1,563 @@
+import crypto from 'node:crypto';
+import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { db } from './index.ts';
+import { auditLogs, contacts, drops, notifications, users } from './schema.ts';
+
+function deriveDefaultUsername(email: string, uid: string): string {
+  const localPart = email.split('@')[0] || 'cipher';
+  const clean = localPart
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 18);
+  const suffix = uid.slice(0, 4).toLowerCase().replace(/[^a-z0-9]/g, '0');
+  return `${clean || 'user'}_${suffix}`;
+}
+
+export async function getOrCreateUser(params: {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  displayName?: string | null;
+}) {
+  try {
+    const existing = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, params.uid))
+      .limit(1);
+
+    if (existing.length > 0) {
+      const updated = await db
+        .update(users)
+        .set({
+          email: params.email,
+          emailVerified: params.emailVerified,
+          displayName: params.displayName ?? existing[0].displayName,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.uid, params.uid))
+        .returning();
+      return updated[0];
+    }
+
+    const baseUsername = deriveDefaultUsername(params.email, params.uid);
+    const inserted = await db
+      .insert(users)
+      .values({
+        uid: params.uid,
+        email: params.email,
+        username: baseUsername,
+        displayName: params.displayName ?? null,
+        emailVerified: params.emailVerified,
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: {
+          email: params.email,
+          emailVerified: params.emailVerified,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    return inserted[0];
+  } catch (error) {
+    console.error('Database user upsert failed:', error);
+    throw new Error('Failed to load user profile.', { cause: error });
+  }
+}
+
+export async function updateUserProfile(
+  userId: number,
+  updates: {
+    username?: string;
+    displayName?: string;
+    notifyOnReceive?: boolean;
+  },
+) {
+  try {
+    const patch: Partial<typeof users.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (updates.username !== undefined) {
+      patch.username = updates.username.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32);
+    }
+    if (updates.displayName !== undefined) {
+      patch.displayName = updates.displayName.trim().slice(0, 64);
+    }
+    if (updates.notifyOnReceive !== undefined) {
+      patch.notifyOnReceive = updates.notifyOnReceive;
+    }
+
+    const rows = await db.update(users).set(patch).where(eq(users.id, userId)).returning();
+    return rows[0];
+  } catch (error) {
+    console.error('Database profile update failed:', error);
+    throw new Error('Could not update profile (username may already be taken).', {
+      cause: error,
+    });
+  }
+}
+
+export async function updateUserPublicKey(
+  userId: number,
+  publicKeySpki: string,
+  keyFingerprint: string,
+) {
+  try {
+    const rows = await db
+      .update(users)
+      .set({
+        publicKeySpki,
+        keyFingerprint,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    await db.insert(auditLogs).values({
+      userId,
+      event: 'key_rotated',
+    });
+    return rows[0];
+  } catch (error) {
+    console.error('Public key update failed:', error);
+    throw new Error('Failed to publish public key.', { cause: error });
+  }
+}
+
+export async function setUserTotp(
+  userId: number,
+  totpEnabled: boolean,
+  totpSecretEnc: string | null,
+) {
+  try {
+    const rows = await db
+      .update(users)
+      .set({
+        totpEnabled,
+        totpSecretEnc,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    await db.insert(auditLogs).values({
+      userId,
+      event: totpEnabled ? 'totp_enabled' : 'totp_disabled',
+    });
+    return rows[0];
+  } catch (error) {
+    console.error('TOTP update failed:', error);
+    throw new Error('Failed to update 2FA settings.', { cause: error });
+  }
+}
+
+export async function lookupRecipient(handleOrEmail: string) {
+  try {
+    const query = handleOrEmail.trim().toLowerCase();
+    if (!query) return null;
+    const rows = await db
+      .select({
+        id: users.id,
+        username: users.username,
+        displayName: users.displayName,
+        emailVerified: users.emailVerified,
+        publicKeySpki: users.publicKeySpki,
+        keyFingerprint: users.keyFingerprint,
+      })
+      .from(users)
+      .where(or(eq(users.username, query), eq(users.email, query)))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    console.error('Recipient lookup failed:', error);
+    throw new Error('Recipient lookup failed.', { cause: error });
+  }
+}
+
+export async function listContacts(ownerUserId: number) {
+  try {
+    return await db
+      .select()
+      .from(contacts)
+      .where(eq(contacts.ownerUserId, ownerUserId))
+      .orderBy(desc(contacts.createdAt));
+  } catch (error) {
+    console.error('Contacts fetch failed:', error);
+    throw new Error('Failed to load contacts.', { cause: error });
+  }
+}
+
+export async function addContact(params: {
+  ownerUserId: number;
+  contactUserId?: number | null;
+  label: string;
+  handleOrEmail: string;
+  publicKeySpki: string;
+  keyFingerprint: string;
+  verified?: boolean;
+}) {
+  try {
+    const rows = await db
+      .insert(contacts)
+      .values({
+        ownerUserId: params.ownerUserId,
+        contactUserId: params.contactUserId ?? null,
+        label: params.label.trim().slice(0, 64),
+        handleOrEmail: params.handleOrEmail.trim().toLowerCase().slice(0, 128),
+        publicKeySpki: params.publicKeySpki.trim(),
+        keyFingerprint: params.keyFingerprint.trim(),
+        verified: Boolean(params.verified),
+        verifiedAt: params.verified ? new Date() : null,
+      })
+      .returning();
+    return rows[0];
+  } catch (error) {
+    console.error('Add contact failed:', error);
+    throw new Error('Failed to save contact.', { cause: error });
+  }
+}
+
+export async function verifyContact(ownerUserId: number, contactId: number, verified: boolean) {
+  try {
+    const rows = await db
+      .update(contacts)
+      .set({
+        verified,
+        verifiedAt: verified ? new Date() : null,
+      })
+      .where(and(eq(contacts.id, contactId), eq(contacts.ownerUserId, ownerUserId)))
+      .returning();
+
+    if (rows[0] && verified) {
+      await db.insert(auditLogs).values({
+        userId: ownerUserId,
+        event: 'contact_verified',
+      });
+    }
+    return rows[0] ?? null;
+  } catch (error) {
+    console.error('Verify contact failed:', error);
+    throw new Error('Failed to verify contact.', { cause: error });
+  }
+}
+
+export async function deleteContact(ownerUserId: number, contactId: number) {
+  try {
+    const deleted = await db
+      .delete(contacts)
+      .where(and(eq(contacts.id, contactId), eq(contacts.ownerUserId, ownerUserId)))
+      .returning();
+    return deleted[0] ?? null;
+  } catch (error) {
+    console.error('Delete contact failed:', error);
+    throw new Error('Failed to delete contact.', { cause: error });
+  }
+}
+
+async function dispatchMetadataWebhook(dropId: string, recipientUserId: number) {
+  const webhookUrl = process.env['NOTIFICATION_WEBHOOK_URL'];
+  if (!webhookUrl) return;
+  try {
+    const parsed = new URL(webhookUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+    await fetch(parsed.toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event: 'new_encrypted_image',
+        dropId,
+        recipientUserId,
+        timestamp: new Date().toISOString(),
+      }),
+    });
+  } catch {
+    // Non-fatal metadata notification failure
+  }
+}
+
+export async function purgeExpiredDrops() {
+  try {
+    const now = new Date();
+    await db
+      .delete(drops)
+      .where(lt(drops.expiresAt, now));
+  } catch (error) {
+    console.error('Expired drop cleanup failed:', error);
+  }
+}
+
+export async function createDrop(params: {
+  senderUserId: number | null;
+  recipientUserId: number | null;
+  mode: 'receiver_key' | 'passphrase' | 'link_fragment';
+  disguised: boolean;
+  hasAttachment: boolean;
+  encryptedImageBase64: string;
+  burnAfterReading: boolean;
+  maxAttempts: number;
+  expiresInHours: number;
+}) {
+  try {
+    const dropId = crypto.randomBytes(16).toString('base64url');
+    const rawBuf = Buffer.from(params.encryptedImageBase64, 'base64');
+    const imageSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+    const expiresAt = new Date(Date.now() + params.expiresInHours * 3600 * 1000);
+    const imageStorageKey = `cipherpix/drops/${dropId}.png`;
+
+    const inserted = await db
+      .insert(drops)
+      .values({
+        id: dropId,
+        senderUserId: params.senderUserId,
+        recipientUserId: params.recipientUserId,
+        mode: params.mode,
+        disguised: params.disguised,
+        hasAttachment: params.hasAttachment,
+        imageStorageKey,
+        encryptedImageBase64: params.encryptedImageBase64,
+        imageSha256,
+        byteSize: rawBuf.byteLength,
+        burnAfterReading: params.burnAfterReading,
+        maxAttempts: Math.max(1, Math.min(20, params.maxAttempts)),
+        attemptsUsed: 0,
+        status: 'unread',
+        expiresAt,
+      })
+      .returning();
+
+    await db.insert(auditLogs).values({
+      userId: params.senderUserId,
+      dropId,
+      event: 'drop_created',
+    });
+
+    if (params.recipientUserId) {
+      const recipientRow = await db
+        .select({ notifyOnReceive: users.notifyOnReceive })
+        .from(users)
+        .where(eq(users.id, params.recipientUserId))
+        .limit(1);
+
+      if (recipientRow[0]?.notifyOnReceive) {
+        await db.insert(notifications).values({
+          userId: params.recipientUserId,
+          dropId,
+          kind: 'new_encrypted_image',
+        });
+        void dispatchMetadataWebhook(dropId, params.recipientUserId);
+      }
+    }
+
+    return inserted[0];
+  } catch (error) {
+    console.error('Create drop failed:', error);
+    throw new Error('Failed to store encrypted image.', { cause: error });
+  }
+}
+
+export async function listInboxDrops(recipientUserId: number) {
+  try {
+    await purgeExpiredDrops();
+    const rows = await db
+      .select({
+        id: drops.id,
+        mode: drops.mode,
+        disguised: drops.disguised,
+        hasAttachment: drops.hasAttachment,
+        byteSize: drops.byteSize,
+        burnAfterReading: drops.burnAfterReading,
+        maxAttempts: drops.maxAttempts,
+        attemptsUsed: drops.attemptsUsed,
+        status: drops.status,
+        expiresAt: drops.expiresAt,
+        decryptedAt: drops.decryptedAt,
+        createdAt: drops.createdAt,
+        senderUsername: users.username,
+      })
+      .from(drops)
+      .leftJoin(users, eq(drops.senderUserId, users.id))
+      .where(eq(drops.recipientUserId, recipientUserId))
+      .orderBy(desc(drops.createdAt));
+
+    return rows;
+  } catch (error) {
+    console.error('Inbox fetch failed:', error);
+    throw new Error('Failed to load inbox.', { cause: error });
+  }
+}
+
+export async function getDropForDecrypt(dropId: string, requesterUserId?: number) {
+  try {
+    await purgeExpiredDrops();
+    const rows = await db.select().from(drops).where(eq(drops.id, dropId)).limit(1);
+    const drop = rows[0];
+    if (!drop) return { status: 'not_found' as const };
+    if (drop.status === 'burned' || !drop.encryptedImageBase64) {
+      return { status: 'burned' as const };
+    }
+    if (drop.expiresAt.getTime() <= Date.now()) {
+      await db.delete(drops).where(eq(drops.id, dropId));
+      return { status: 'expired' as const };
+    }
+    if (drop.attemptsUsed >= drop.maxAttempts) {
+      return { status: 'burned' as const };
+    }
+    if (drop.recipientUserId !== null && drop.recipientUserId !== requesterUserId) {
+      return { status: 'forbidden' as const };
+    }
+
+    await db.insert(auditLogs).values({
+      userId: requesterUserId ?? null,
+      dropId,
+      event: 'drop_fetched',
+    });
+
+    return {
+      status: 'ok' as const,
+      drop: {
+        id: drop.id,
+        mode: drop.mode,
+        disguised: drop.disguised,
+        hasAttachment: drop.hasAttachment,
+        encryptedImageBase64: drop.encryptedImageBase64,
+        imageSha256: drop.imageSha256,
+        byteSize: drop.byteSize,
+        burnAfterReading: drop.burnAfterReading,
+        maxAttempts: drop.maxAttempts,
+        attemptsUsed: drop.attemptsUsed,
+        dropStatus: drop.status,
+        expiresAt: drop.expiresAt,
+        createdAt: drop.createdAt,
+      },
+    };
+  } catch (error) {
+    console.error('Fetch drop failed:', error);
+    throw new Error('Failed to retrieve encrypted image.', { cause: error });
+  }
+}
+
+export async function recordDropAttempt(
+  dropId: string,
+  success: boolean,
+  requesterUserId?: number,
+) {
+  try {
+    const rows = await db.select().from(drops).where(eq(drops.id, dropId)).limit(1);
+    const drop = rows[0];
+    if (!drop) return null;
+    if (drop.recipientUserId !== null && drop.recipientUserId !== requesterUserId) {
+      return null;
+    }
+
+    const nextAttempts = drop.attemptsUsed + 1;
+    const shouldBurn =
+      (success && drop.burnAfterReading) || (!success && nextAttempts >= drop.maxAttempts);
+
+    const nextStatus = shouldBurn
+      ? 'burned'
+      : success
+        ? 'decrypted'
+        : drop.status;
+
+    const updated = await db
+      .update(drops)
+      .set({
+        attemptsUsed: nextAttempts,
+        status: nextStatus,
+        decryptedAt: success ? new Date() : drop.decryptedAt,
+        encryptedImageBase64: shouldBurn ? '' : drop.encryptedImageBase64,
+      })
+      .where(eq(drops.id, dropId))
+      .returning();
+
+    await db.insert(auditLogs).values({
+      userId: requesterUserId ?? null,
+      dropId,
+      event: shouldBurn
+        ? 'drop_burned'
+        : success
+          ? 'drop_decrypted'
+          : 'drop_decrypt_failed_attempt',
+    });
+
+    return updated[0];
+  } catch (error) {
+    console.error('Record drop attempt failed:', error);
+    throw new Error('Failed to update drop status.', { cause: error });
+  }
+}
+
+export async function deleteDropById(dropId: string, requesterUserId: number) {
+  try {
+    const deleted = await db
+      .delete(drops)
+      .where(
+        and(
+          eq(drops.id, dropId),
+          or(
+            eq(drops.recipientUserId, requesterUserId),
+            eq(drops.senderUserId, requesterUserId),
+          ),
+        ),
+      )
+      .returning();
+
+    if (deleted[0]) {
+      await db.insert(auditLogs).values({
+        userId: requesterUserId,
+        dropId,
+        event: 'drop_deleted',
+      });
+    }
+    return deleted[0] ?? null;
+  } catch (error) {
+    console.error('Delete drop failed:', error);
+    throw new Error('Failed to delete encrypted image.', { cause: error });
+  }
+}
+
+export async function listNotifications(userId: number) {
+  try {
+    return await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, userId))
+      .orderBy(desc(notifications.createdAt))
+      .limit(30);
+  } catch (error) {
+    console.error('Notifications fetch failed:', error);
+    throw new Error('Failed to load notifications.', { cause: error });
+  }
+}
+
+export async function markAllNotificationsRead(userId: number) {
+  try {
+    await db
+      .update(notifications)
+      .set({ read: true })
+      .where(eq(notifications.userId, userId));
+  } catch (error) {
+    console.error('Mark notifications read failed:', error);
+    throw new Error('Failed to update notifications.', { cause: error });
+  }
+}
+
+export async function listAuditLogs(userId: number) {
+  try {
+    return await db
+      .select({
+        id: auditLogs.id,
+        dropId: auditLogs.dropId,
+        event: auditLogs.event,
+        createdAt: auditLogs.createdAt,
+      })
+      .from(auditLogs)
+      .where(eq(auditLogs.userId, userId))
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(50);
+  } catch (error) {
+    console.error('Audit logs fetch failed:', error);
+    throw new Error('Failed to load audit log.', { cause: error });
+  }
+}

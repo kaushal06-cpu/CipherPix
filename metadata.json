@@ -1,0 +1,6 @@
+{
+  "name": "CipherPix",
+  "description": "End-to-end encrypted browser messaging encoded inside lossless PNG images and LSB cover photos using Web Crypto AES-256-GCM, PBKDF2, and ECDH.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
