@@ -1,0 +1,179 @@
+# CipherPix — End-to-End Encrypted Image Messaging
+
+**Deployment Homepage:** https://ais-pre-7uc4njpoamx4ejo4ekovhl-708567200159.asia-southeast1.run.app  
+**Preview Environment:** https://ais-dev-7uc4njpoamx4ejo4ekovhl-708567200159.asia-southeast1.run.app
+
+CipherPix lets a user write a message (and optional file attachment), encrypt it entirely inside the browser via the Web Crypto API, pack the ciphertext into a lossless PNG image (raw RGB noise or 1–2 bit LSB cover-photo steganography), and deliver it safely via PNG download, an in-app encrypted inbox, or a one-time URL whose decryption key stays exclusively in the URL `#fragment`.
+
+---
+
+## Screenshots
+
+| 3-Step Encryption Wizard | Browser-Only Decryption Studio | Threat Model & Packet Spec (Dark Mode) |
+|---|---|---|
+| ![Compose Wizard](docs/screenshots/compose-wizard.png) | ![Decrypt Studio](docs/screenshots/decrypt-studio.png) | ![Threat Model](docs/screenshots/threat-model-dark.png) |
+
+---
+
+## Key Capabilities & Cryptography
+
+- **Zero-Knowledge Browser Cryptography**: All encryption, key derivation, and decryption run client-side using the browser's `window.crypto.subtle` Web Crypto API. The server never sees plaintext messages, passphrases, link `#k` keys, or unencrypted private keys.
+- **Authenticated Encryption**: `AES-256-GCM` with a fresh 12-byte random IV per message and a 128-bit authentication tag.
+- **Three Encryption Modes**:
+  1. **Receiver-Key Mode (ECDH P-256 + HKDF-SHA256)**: Each account generates an ECDH P-256 keypair in the browser; the private key stays local (wrapped with the user's vault password via PBKDF2-SHA256 and exportable as a JSON backup) while only the DER SPKI public key and SHA-256 fingerprint are published.
+  2. **Passphrase Mode**: `PBKDF2-HMAC-SHA256` at **600,000 iterations** with a 128-bit random salt per message; no recipient account required.
+  3. **One-Time Secure Link (`#fragment`)**: High-entropy symmetric key placed strictly in `#k=...` so HTTP requests and server logs never observe it.
+- **Lossless Container Encoding (`Canvas` / `OffscreenCanvas`)**:
+  - **RGB Noise PNG**: Packs 3 bytes per RGB pixel (`alpha = 255`) into a deterministic lossless PNG.
+  - **Cover Photo Disguise (LSB Steganography)**: Embeds into 1 or 2 least-significant bits per RGB channel with a live capacity meter and overflow guard.
+- **Lifecycle Controls**: Optional **Burn After Reading** (atomic ciphertext erasure upon decryption), configurable expiry (`1 hr`, `24 hr`, `7 days`), and `maxAttempts` enforcement.
+- **Identity, Contacts & 2FA**: Firebase Auth sign-in with email verification badge, contacts book with QR code SHA-256 fingerprint verification, optional TOTP 2FA (AES-256-GCM encrypted using a persistent `TOTP_ENCRYPTION_KEY`), and metadata-only audit/notification logs.
+
+### Important Cryptographic & Steganography Distinctions
+
+1. **Checksum vs. Cryptographic Authentication**: The trailing 4-byte `CRC32` checksum in the `CPIX` packet is strictly a fast error-detection check for accidental bit corruption or social-app JPEG/WebP recompression — **it is not a cryptographic integrity guarantee**. Cryptographic authenticity, tamper detection, and wrong-key rejection are enforced by the **16-byte AES-256-GCM authentication tag**.
+2. **LSB Steganography vs. Statistical Steganalysis**: Embedding ciphertext in the least-significant bits of a cover photo conceals payload noise visually, **but LSB embedding is not automatically resistant to statistical steganalysis** (such as chi-square, RS, or pixel-entropy tests). Treat the PNG purely as a transport container whose security relies on `AES-256-GCM`.
+3. **Messaging App Recompression**: Platforms such as WhatsApp, Instagram, and standard SMS/MMS recompress photos and strip hidden pixel data. Always send CipherPix PNGs as a **File / Document** or via a **CipherPix `#fragment` link**.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser (Zero-Knowledge Trust Boundary)"]
+    UI["React + Tailwind Wizard / Decrypt Studio"]
+    Crypto["Web Crypto API\nECDH P-256 · HKDF · PBKDF2 (600k) · AES-256-GCM"]
+    Canvas["OffscreenCanvas\nRGB Noise / 1-2 Bit LSB PNG"]
+    Vault["Local Device Vault\nPassword-Wrapped Private Key"]
+    UI --> Crypto --> Canvas
+    Vault --> Crypto
+  end
+
+  subgraph Backend["Node.js + Express API (server.ts)"]
+    Sec["Security Middleware\nCSP · CSRF (HMAC) · Rate Limiter"]
+    Auth["Firebase Admin ID Token Auth"]
+    KeyVer["SPKI P-256 & PNG Header Verifier"]
+    TOTP["AES-GCM TOTP 2FA Engine"]
+    Sec --> Auth --> KeyVer
+    Auth --> TOTP
+  end
+
+  subgraph Infra["Persistent Infrastructure"]
+    PG[("Cloud SQL PostgreSQL\nusers · contacts · drops · audit_logs · server_secrets")]
+    Redis[("Redis\nAtomic Lua Rate-Limit Windows")]
+    FB["Firebase Auth"]
+    Hook["Zero-Content Webhook / S3"]
+  end
+
+  Canvas -- "Lossless PNG Base64\n(NO plaintext, NO #k fragment)" --> Sec
+  Sec --> PG
+  Sec --> Redis
+  Auth --> FB
+  Backend -- "dropId + timestamp only" --> Hook
+```
+
+### Binary Packet Layout (`CPIX v1`)
+
+| Field | Size | Purpose |
+|---|---|---|
+| Magic | `4 B` | `"CPIX"` format signature |
+| Version | `1 B` | Protocol version (`0x01`) |
+| Mode & Flags | `2 B` | Mode (`receiver_key` / `passphrase` / `link_fragment`) + attachment hint |
+| Salt / Ephemeral Key | `0–65 B` | 16 B PBKDF2 salt or 65 B uncompressed sender ECDH P-256 point |
+| Random IV | `12 B` | Unique AES-256-GCM nonce |
+| Ciphertext | Variable | Encrypted JSON envelope (`message`, `createdAt`, optional attachment bytes) |
+| Auth Tag | `16 B` | AES-GCM cryptographic authentication tag |
+| Checksum | `4 B` | CRC32 over header + ciphertext + tag (accidental corruption detection) |
+
+---
+
+## Local Installation & Setup
+
+### Prerequisites
+- Node.js `>= 20`
+- PostgreSQL `>= 15` (Cloud SQL or local Postgres)
+- Redis `>= 6` (recommended for multi-instance shared rate limiting; single-region Postgres fallback is supported for single-node previews)
+- A Firebase project configured in `firebase-applet-config.json` (used for Firebase Authentication)
+
+### 1. Install Dependencies
+```bash
+npm install
+```
+
+### 2. Configure Environment Variables
+Copy `.env.example` to `.env` and populate all values:
+
+```bash
+cp .env.example .env
+```
+
+Generate strong persistent secrets (`>= 32` characters each) before deploying to production:
+
+```bash
+openssl rand -hex 32   # Use for CSRF_SECRET
+openssl rand -hex 32   # Use for TOTP_ENCRYPTION_KEY
+```
+
+Required variables in production (`NODE_ENV=production`):
+- `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — PostgreSQL connection settings
+- `CSRF_SECRET` — Persistent HMAC key for CSRF tokens across restarts and instances
+- `TOTP_ENCRYPTION_KEY` — Persistent AES-256-GCM key for stored 2FA TOTP secrets
+- `REDIS_URL` — Redis connection string (`redis://...` or `rediss://...`) for shared atomic rate limiting (or explicitly set `ALLOW_POSTGRES_RATE_LIMIT=true` if intentionally using PostgreSQL `rate_limits` in a single-region setup)
+
+Optional variables:
+- `NOTIFICATION_WEBHOOK_URL` — HTTPS webhook receiving `{ event, dropId, recipientUserId, timestamp }` only (loopback/private/metadata IPs are blocked)
+- `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` — External S3-compatible PNG object storage configuration
+
+### 3. Push Database Schema
+Ensure tables (`users`, `contacts`, `drops`, `notifications`, `audit_logs`, `server_secrets`, `rate_limits`) are created in PostgreSQL via Drizzle (`src/db/schema.ts` and `src/db/drizzle.config.ts`).
+
+### 4. Run Development Server
+```bash
+npm run dev
+```
+The server starts Express + Vite middleware on `http://localhost:3000`.
+
+---
+
+## Testing, Type Checking & Security Audit
+
+Run the full unit test suite covering end-to-end encryption, wrong-key rejection, LSB steganography, social-compression corruption detection, persistent secret config, CSRF middleware, TOTP persistence, SPKI fingerprint spoofing checks, PNG magic-byte verification, and SSRF guards:
+
+```bash
+npm test
+```
+
+Run static TypeScript checks and production bundle verification:
+
+```bash
+npm run lint
+npm run build
+```
+
+See [`walkthrough.md`](walkthrough.md) for the complete security audit summary, resolved issues, verified safeguards, and step-by-step PoC verification traces.
+
+---
+
+## Production Deployment
+
+### Option A: Container / Cloud Run + Cloud SQL + Memorystore (Redis)
+This repository ships with a unified Express server (`server.ts`) that serves the built Vite SPA from `dist/` and all `/api/*` endpoints on port `3000`:
+
+1. Build the client bundle:
+   ```bash
+   npm run build
+   ```
+2. Provision Managed PostgreSQL (Cloud SQL), Managed Redis (`REDIS_URL`), and inject secrets (`CSRF_SECRET`, `TOTP_ENCRYPTION_KEY`, `SQL_*`) via your secret manager.
+3. Start the production server with `NODE_ENV=production`:
+   ```bash
+   NODE_ENV=production npm start
+   ```
+   Startup fails fast (`src/lib/secrets.ts`) if `CSRF_SECRET`, `TOTP_ENCRYPTION_KEY`, or `REDIS_URL` (without `ALLOW_POSTGRES_RATE_LIMIT=true`) are missing.
+
+### Option B: Serverless (Vercel) + Managed Postgres + Upstash Redis
+If deploying API routes onto Vercel Serverless Functions with Next.js or standalone Edge/Node functions:
+1. Deploy the static SPA (`npm run build`) or wrap `server.ts` routes into `/api/*` handlers.
+2. Connect Drizzle (`src/db/schema.ts`) to Managed PostgreSQL (Neon / Supabase / Cloud SQL).
+3. Point `REDIS_URL` at an Upstash / managed Redis endpoint so `createRateLimiter` (`src/middleware/security.ts`) shares atomic counters across all serverless invocations.
+4. Configure `CSRF_SECRET`, `TOTP_ENCRYPTION_KEY`, and `REDIS_URL` in Vercel Encrypted Environment Variables.

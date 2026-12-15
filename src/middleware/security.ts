@@ -1,14 +1,13 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-
-const CSRF_FALLBACK_KEY = crypto.randomBytes(32);
+import Redis from 'ioredis';
+import { sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import { rateLimits } from '../db/schema.ts';
+import { getManagedSecret } from '../lib/secrets.ts';
 
 function getCsrfSecret(): Buffer {
-  const envSecret = process.env['CSRF_SECRET'];
-  if (envSecret && envSecret.length >= 16) {
-    return crypto.createHash('sha256').update(envSecret).digest();
-  }
-  return CSRF_FALLBACK_KEY;
+  return getManagedSecret('CSRF_SECRET');
 }
 
 export function issueCsrfToken(): string {
@@ -51,7 +50,10 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
 
   // Verify Origin matches Host/X-Forwarded-Host when Origin header is present
   const origin = req.headers.origin;
-  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim();
   if (origin && host) {
     try {
       const originHost = new URL(origin).host;
@@ -73,7 +75,9 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
   }
 
   const customHeader = req.headers['x-requested-with'];
-  const hasBearer = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+  const hasBearer =
+    typeof req.headers.authorization === 'string' &&
+    req.headers.authorization.startsWith('Bearer ');
   if (customHeader === 'CipherPix' && hasBearer) {
     next();
     return;
@@ -82,50 +86,126 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
   res.status(403).json({ error: 'CSRF protection: missing or invalid CSRF token' });
 }
 
-interface RateBucket {
-  count: number;
-  resetAt: number;
+let redisClient: Redis | null = null;
+
+function getRedisClient(): Redis | null {
+  const url = process.env['REDIS_URL']?.trim();
+  if (!url) return null;
+  if (!redisClient) {
+    redisClient = new Redis(url, {
+      maxRetriesPerRequest: 2,
+      enableOfflineQueue: false,
+      lazyConnect: true,
+    });
+    redisClient.on('error', (err) => {
+      console.error('Redis rate-limiter error:', err.message);
+    });
+  }
+  return redisClient;
 }
 
-const rateStore = new Map<string, RateBucket>();
+const REDIS_FIXED_WINDOW_LUA = `
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+local pttl = redis.call("PTTL", KEYS[1])
+if pttl < 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  pttl = tonumber(ARGV[1])
+end
+return { current, pttl }
+`;
+
+async function consumeRedisWindow(
+  redis: Redis,
+  key: string,
+  windowMs: number,
+): Promise<{ count: number; ttlMs: number }> {
+  if (redis.status === 'wait') {
+    await redis.connect();
+  }
+  const result = (await redis.eval(
+    REDIS_FIXED_WINDOW_LUA,
+    1,
+    `rl:${key}`,
+    String(windowMs),
+  )) as [number, number];
+  return {
+    count: Number(result[0]),
+    ttlMs: Math.max(1000, Number(result[1])),
+  };
+}
+
+async function consumePostgresWindow(
+  key: string,
+  windowMs: number,
+): Promise<{ count: number; ttlMs: number }> {
+  const now = new Date();
+  const nextReset = new Date(now.getTime() + windowMs);
+
+  const rows = await db
+    .insert(rateLimits)
+    .values({
+      bucketKey: key,
+      count: 1,
+      resetAt: nextReset,
+    })
+    .onConflictDoUpdate({
+      target: rateLimits.bucketKey,
+      set: {
+        count: sql`CASE WHEN ${rateLimits.resetAt} <= ${now} THEN 1 ELSE ${rateLimits.count} + 1 END`,
+        resetAt: sql`CASE WHEN ${rateLimits.resetAt} <= ${now} THEN ${nextReset} ELSE ${rateLimits.resetAt} END`,
+      },
+    })
+    .returning();
+
+  const row = rows[0];
+  const ttlMs = Math.max(1000, row.resetAt.getTime() - now.getTime());
+  return { count: row.count, ttlMs };
+}
 
 export function createRateLimiter(options: {
   bucketName: string;
   windowMs: number;
   maxRequests: number;
 }) {
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const ip =
-      (req.headers['x-forwarded-for']?.toString().split(',')[0].trim()) ||
+      req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
       req.ip ||
       'unknown';
     const key = `${options.bucketName}:${ip}`;
-    const now = Date.now();
-    const existing = rateStore.get(key);
 
-    if (!existing || existing.resetAt <= now) {
-      rateStore.set(key, { count: 1, resetAt: now + options.windowMs });
+    try {
+      const redis = getRedisClient();
+      const { count, ttlMs } = redis
+        ? await consumeRedisWindow(redis, key, options.windowMs)
+        : await consumePostgresWindow(key, options.windowMs);
+
+      const remaining = Math.max(0, options.maxRequests - count);
       res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
-      res.setHeader('X-RateLimit-Remaining', String(options.maxRequests - 1));
+      res.setHeader('X-RateLimit-Remaining', String(remaining));
+
+      if (count > options.maxRequests) {
+        const retryAfter = Math.ceil(ttlMs / 1000);
+        res.setHeader('Retry-After', String(retryAfter));
+        res.status(429).json({
+          error: `Too many requests. Try again in ${retryAfter}s.`,
+        });
+        return;
+      }
+
       next();
-      return;
+    } catch (error) {
+      console.error('Shared rate limiter failure:', error);
+      // Fail closed on critical write/auth limiters in production, allow health/reads gracefully
+      if (process.env['NODE_ENV'] === 'production') {
+        res.status(503).json({ error: 'Rate limiting service temporarily unavailable.' });
+        return;
+      }
+      next();
     }
-
-    existing.count += 1;
-    const remaining = Math.max(0, options.maxRequests - existing.count);
-    res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
-    res.setHeader('X-RateLimit-Remaining', String(remaining));
-
-    if (existing.count > options.maxRequests) {
-      const retryAfter = Math.ceil((existing.resetAt - now) / 1000);
-      res.setHeader('Retry-After', String(retryAfter));
-      res.status(429).json({
-        error: `Too many requests. Try again in ${retryAfter}s.`,
-      });
-      return;
-    }
-
-    next();
   };
 }
 
@@ -148,7 +228,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
     isDev
-      ? "connect-src 'self' ws://localhost:* https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://apis.google.com"
+      ? "connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://apis.google.com"
       : "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://apis.google.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
     "object-src 'none'",

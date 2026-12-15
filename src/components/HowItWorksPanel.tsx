@@ -8,8 +8,8 @@ export function HowItWorksPanel() {
     { name: 'Salt / Ephemeral Pub', size: '0–65 B', desc: 'PBKDF2 salt or sender ECDH P-256 point' },
     { name: 'Random IV', size: '12 B', desc: 'Unique AES-GCM nonce per message' },
     { name: 'Ciphertext', size: 'Variable', desc: 'Encrypted message + optional file bytes' },
-    { name: 'Auth Tag', size: '16 B', desc: 'AES-GCM integrity & wrong-key tag' },
-    { name: 'Checksum', size: '4 B', desc: 'CRC32 over header + ciphertext + tag' },
+      { name: 'Auth Tag', size: '16 B', desc: 'AES-GCM cryptographic authentication & wrong-key tag' },
+    { name: 'Checksum', size: '4 B', desc: 'CRC32 accidental corruption check (not cryptographic auth)' },
   ];
 
   return (
@@ -35,7 +35,7 @@ export function HowItWorksPanel() {
           {
             step: '02. Binary Packet',
             detail:
-              'Ciphertext, 16-byte authentication tag, salt/ephemeral key, and CRC32 checksum are packed into a deterministic CPIX header.',
+              'Ciphertext, 16-byte AES-GCM authentication tag (cryptographic integrity), salt/ephemeral key, and 4-byte CRC32 (fast corruption check) are packed into a CPIX header.',
           },
           {
             step: '03. Lossless Pixel Packing',
@@ -98,7 +98,7 @@ export function HowItWorksPanel() {
             {[
               'Server compromise or database leak: PostgreSQL only ever stores public keys, ciphertext PNG blobs, expiry dates, and read counters.',
               'Network eavesdropping or CDN inspection: AES-256-GCM ciphertext is computed client-side, and link keys stay inside URL #fragments (never sent in HTTP requests).',
-              'Tampering & wrong-key guessing: AES-GCM 128-bit auth tag + CRC32 detects any modified pixel or incorrect key, backed by rate limiting & max-attempt burn.',
+              'Tampering & wrong-key guessing: The 128-bit AES-GCM authentication tag provides cryptographic authenticity for payloads, while CRC32 flags accidental corruption or recompression.',
               'Offline brute-force on passphrases: 600,000 PBKDF2-HMAC-SHA256 iterations with a unique 128-bit random salt per message.',
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5">
@@ -121,7 +121,7 @@ export function HowItWorksPanel() {
               'Compromised sender or receiver devices (malware, keyloggers, malicious browser extensions, or shoulder-surfing after decryption).',
               'Social-app lossy recompression: sending via WhatsApp/Instagram as a standard "Photo" strips LSB and pixel data — always send as a File/Document or Link.',
               'Traffic analysis metadata: server audit logs still observe timestamps, drop IDs, and sender/recipient user IDs for inbox delivery.',
-              'Steganography statistical detection: high-capacity LSB embedding can alter pixel entropy compared to untouched camera photos.',
+              'Statistical steganalysis: LSB embedding hides payloads visually, but is not automatically resistant to statistical steganalysis (chi-square, RS, or entropy analysis).',
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5">
                 <XCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />

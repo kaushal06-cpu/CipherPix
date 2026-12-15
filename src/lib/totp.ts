@@ -73,14 +73,10 @@ export function buildTotpUri(secretBase32: string, accountLabel: string): string
   return `otpauth://totp/${label}?secret=${secretBase32}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 }
 
-const FALLBACK_TOTP_KEY = crypto.randomBytes(32);
+import { getManagedSecret } from './secrets.ts';
 
 function getTotpAesKey(): Buffer {
-  const envKey = process.env['TOTP_ENCRYPTION_KEY'];
-  if (envKey && envKey.length >= 16) {
-    return crypto.createHash('sha256').update(envKey).digest();
-  }
-  return FALLBACK_TOTP_KEY;
+  return getManagedSecret('TOTP_ENCRYPTION_KEY');
 }
 
 export function encryptTotpSecret(secretBase32: string): string {

@@ -86,6 +86,18 @@ export const auditLogs = pgTable('audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const serverSecrets = pgTable('server_secrets', {
+  name: text('name').primaryKey(),
+  secretHex: text('secret_hex').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const rateLimits = pgTable('rate_limits', {
+  bucketKey: text('bucket_key').primaryKey(),
+  count: integer('count').notNull(),
+  resetAt: timestamp('reset_at').notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   contacts: many(contacts),
   receivedDrops: many(drops),

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { isSafeWebhookUrl, isValidUsername } from '../lib/keyVerify.ts';
 import { db } from './index.ts';
 import { auditLogs, contacts, drops, notifications, users } from './schema.ts';
 
@@ -79,7 +80,13 @@ export async function updateUserProfile(
       updatedAt: new Date(),
     };
     if (updates.username !== undefined) {
-      patch.username = updates.username.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32);
+      const normalized = updates.username.trim().toLowerCase();
+      if (!isValidUsername(normalized)) {
+        throw new Error(
+          'Username must be 3–32 characters using lowercase letters, digits, dots, underscores, or hyphens.',
+        );
+      }
+      patch.username = normalized;
     }
     if (updates.displayName !== undefined) {
       patch.displayName = updates.displayName.trim().slice(0, 64);
@@ -91,6 +98,9 @@ export async function updateUserProfile(
     const rows = await db.update(users).set(patch).where(eq(users.id, userId)).returning();
     return rows[0];
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Username must be')) {
+      throw error;
+    }
     console.error('Database profile update failed:', error);
     throw new Error('Could not update profile (username may already be taken).', {
       cause: error,
@@ -258,12 +268,16 @@ export async function deleteContact(ownerUserId: number, contactId: number) {
 async function dispatchMetadataWebhook(dropId: string, recipientUserId: number) {
   const webhookUrl = process.env['NOTIFICATION_WEBHOOK_URL'];
   if (!webhookUrl) return;
+  const isDev = process.env['NODE_ENV'] !== 'production';
+  if (!isSafeWebhookUrl(webhookUrl, isDev)) {
+    console.warn('Blocked unsafe NOTIFICATION_WEBHOOK_URL target.');
+    return;
+  }
   try {
-    const parsed = new URL(webhookUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
-    await fetch(parsed.toString(), {
+    await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(3000),
       body: JSON.stringify({
         event: 'new_encrypted_image',
         dropId,
@@ -443,45 +457,51 @@ export async function recordDropAttempt(
   requesterUserId?: number,
 ) {
   try {
-    const rows = await db.select().from(drops).where(eq(drops.id, dropId)).limit(1);
-    const drop = rows[0];
-    if (!drop) return null;
-    if (drop.recipientUserId !== null && drop.recipientUserId !== requesterUserId) {
-      return null;
-    }
+    const now = new Date();
+    const ownershipCond =
+      requesterUserId !== undefined
+        ? or(isNull(drops.recipientUserId), eq(drops.recipientUserId, requesterUserId))
+        : isNull(drops.recipientUserId);
 
-    const nextAttempts = drop.attemptsUsed + 1;
-    const shouldBurn =
-      (success && drop.burnAfterReading) || (!success && nextAttempts >= drop.maxAttempts);
-
-    const nextStatus = shouldBurn
-      ? 'burned'
-      : success
-        ? 'decrypted'
-        : drop.status;
-
+    // Atomic single-statement update prevents concurrent burn-after-reading / max-attempts races
     const updated = await db
       .update(drops)
       .set({
-        attemptsUsed: nextAttempts,
-        status: nextStatus,
-        decryptedAt: success ? new Date() : drop.decryptedAt,
-        encryptedImageBase64: shouldBurn ? '' : drop.encryptedImageBase64,
+        attemptsUsed: sql`${drops.attemptsUsed} + 1`,
+        status: success
+          ? sql`CASE WHEN ${drops.burnAfterReading} THEN 'burned' ELSE 'decrypted' END`
+          : sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN 'burned' ELSE ${drops.status} END`,
+        decryptedAt: success ? now : drops.decryptedAt,
+        encryptedImageBase64: success
+          ? sql`CASE WHEN ${drops.burnAfterReading} THEN '' ELSE ${drops.encryptedImageBase64} END`
+          : sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN '' ELSE ${drops.encryptedImageBase64} END`,
       })
-      .where(eq(drops.id, dropId))
+      .where(
+        and(
+          eq(drops.id, dropId),
+          ownershipCond,
+          ne(drops.status, 'burned'),
+          gt(drops.expiresAt, now),
+          lt(drops.attemptsUsed, drops.maxAttempts),
+        ),
+      )
       .returning();
+
+    const row = updated[0];
+    if (!row) return null;
 
     await db.insert(auditLogs).values({
       userId: requesterUserId ?? null,
       dropId,
-      event: shouldBurn
-        ? 'drop_burned'
-        : success
-          ? 'drop_decrypted'
-          : 'drop_decrypt_failed_attempt',
+      event:
+        row.status === 'burned'
+          ? 'drop_burned'
+          : success
+            ? 'drop_decrypted'
+            : 'drop_decrypt_failed_attempt',
     });
 
-    return updated[0];
+    return row;
   } catch (error) {
     console.error('Record drop attempt failed:', error);
     throw new Error('Failed to update drop status.', { cause: error });

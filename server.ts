@@ -22,6 +22,8 @@ import {
   updateUserPublicKey,
   verifyContact,
 } from './src/db/queries.ts';
+import { isValidPngBuffer, isValidUsername, verifySpkiAndFingerprint } from './src/lib/keyVerify.ts';
+import { initializePersistentSecrets } from './src/lib/secrets.ts';
 import {
   buildTotpUri,
   decryptTotpSecret,
@@ -54,6 +56,12 @@ const dropWriteLimiter = createRateLimiter({
   bucketName: 'api-drop-write',
   windowMs: 60_000,
   maxRequests: 25,
+});
+
+const totpLimiter = createRateLimiter({
+  bucketName: 'api-totp',
+  windowMs: 300_000,
+  maxRequests: 5,
 });
 
 app.use('/api', generalLimiter);
@@ -116,9 +124,15 @@ app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
       notifyOnReceive?: boolean;
     };
 
-    if (body.username !== undefined && body.username.trim().length < 3) {
-      res.status(400).json({ error: 'Username must be at least 3 characters.' });
-      return;
+    if (body.username !== undefined) {
+      const normalized = body.username.trim().toLowerCase();
+      if (!isValidUsername(normalized)) {
+        res.status(400).json({
+          error:
+            'Username must be 3–32 characters using lowercase letters, digits, dots, underscores, or hyphens.',
+        });
+        return;
+      }
     }
 
     const updated = await updateUserProfile(user.id, {
@@ -160,18 +174,17 @@ app.post('/api/me/public-key', requireAuth, async (req: AuthRequest, res) => {
       publicKeySpki?: string;
       keyFingerprint?: string;
     };
-    if (
-      typeof publicKeySpki !== 'string' ||
-      publicKeySpki.length < 40 ||
-      publicKeySpki.length > 2048 ||
-      typeof keyFingerprint !== 'string' ||
-      keyFingerprint.length < 16
-    ) {
-      res.status(400).json({ error: 'Invalid public key SPKI or fingerprint.' });
+    const keyCheck = verifySpkiAndFingerprint(publicKeySpki ?? '', keyFingerprint);
+    if (!keyCheck.valid) {
+      res.status(400).json({ error: keyCheck.error });
       return;
     }
 
-    const updated = await updateUserPublicKey(user.id, publicKeySpki, keyFingerprint);
+    const updated = await updateUserPublicKey(
+      user.id,
+      publicKeySpki!.trim(),
+      keyCheck.canonicalFingerprint,
+    );
     res.json({
       publicKeySpki: updated.publicKeySpki,
       keyFingerprint: updated.keyFingerprint,
@@ -182,8 +195,8 @@ app.post('/api/me/public-key', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Optional 2FA (TOTP) setup & verification
-app.post('/api/2fa/setup', requireAuth, async (req: AuthRequest, res) => {
+// Optional 2FA (TOTP) setup & verification (strict 5 attempts per 5 minutes)
+app.post('/api/2fa/setup', totpLimiter, requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await getOrCreateUser({
       uid: req.user!.uid,
@@ -203,7 +216,7 @@ app.post('/api/2fa/setup', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-app.post('/api/2fa/verify', requireAuth, async (req: AuthRequest, res) => {
+app.post('/api/2fa/verify', totpLimiter, requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await getOrCreateUser({
       uid: req.user!.uid,
@@ -228,7 +241,7 @@ app.post('/api/2fa/verify', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-app.post('/api/2fa/disable', requireAuth, async (req: AuthRequest, res) => {
+app.post('/api/2fa/disable', totpLimiter, requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await getOrCreateUser({
       uid: req.user!.uid,
@@ -293,8 +306,13 @@ app.post('/api/contacts', requireAuth, async (req: AuthRequest, res) => {
       keyFingerprint?: string;
       contactUserId?: number;
     };
-    if (!label?.trim() || !handleOrEmail?.trim() || !publicKeySpki?.trim() || !keyFingerprint?.trim()) {
-      res.status(400).json({ error: 'All contact fields and public key are required.' });
+    if (!label?.trim() || !handleOrEmail?.trim() || !publicKeySpki?.trim()) {
+      res.status(400).json({ error: 'Contact label, handle, and public key are required.' });
+      return;
+    }
+    const keyCheck = verifySpkiAndFingerprint(publicKeySpki, keyFingerprint);
+    if (!keyCheck.valid) {
+      res.status(400).json({ error: keyCheck.error });
       return;
     }
     const created = await addContact({
@@ -302,8 +320,8 @@ app.post('/api/contacts', requireAuth, async (req: AuthRequest, res) => {
       contactUserId: contactUserId ?? null,
       label,
       handleOrEmail,
-      publicKeySpki,
-      keyFingerprint,
+      publicKeySpki: publicKeySpki.trim(),
+      keyFingerprint: keyCheck.canonicalFingerprint,
       verified: false,
     });
     res.status(201).json({ contact: created });
@@ -392,6 +410,11 @@ app.post('/api/drops', dropWriteLimiter, optionalAuth, async (req: AuthRequest, 
     const cleanB64 = body.encryptedImageBase64.replace(/^data:image\/png;base64,/, '');
     if (cleanB64.length > 7_000_000) {
       res.status(413).json({ error: 'Encrypted PNG exceeds 5 MB limit.' });
+      return;
+    }
+    const decodedPng = Buffer.from(cleanB64, 'base64');
+    if (!isValidPngBuffer(decodedPng)) {
+      res.status(400).json({ error: 'Uploaded payload is not a valid lossless PNG image.' });
       return;
     }
 
@@ -533,7 +556,11 @@ app.get('/api/drops/:id', optionalAuth, async (req: AuthRequest, res) => {
 app.post('/api/drops/:id/attempt', dropWriteLimiter, optionalAuth, async (req: AuthRequest, res) => {
   try {
     const dropId = req.params['id'];
-    const { success } = req.body as { success?: boolean };
+    const { success } = req.body as { success?: unknown };
+    if (typeof success !== 'boolean') {
+      res.status(400).json({ error: 'Attempt result boolean is required.' });
+      return;
+    }
     let requesterUserId: number | undefined;
     if (req.user) {
       const user = await getOrCreateUser({
@@ -544,7 +571,7 @@ app.post('/api/drops/:id/attempt', dropWriteLimiter, optionalAuth, async (req: A
       requesterUserId = user.id;
     }
 
-    const updated = await recordDropAttempt(dropId, Boolean(success), requesterUserId);
+    const updated = await recordDropAttempt(dropId, success, requesterUserId);
     if (!updated) {
       res.status(404).json({ error: 'Drop not found or unauthorized.' });
       return;
@@ -580,6 +607,7 @@ app.delete('/api/drops/:id', requireAuth, async (req: AuthRequest, res) => {
 });
 
 async function startServer() {
+  await initializePersistentSecrets();
   const isProd = process.env['NODE_ENV'] === 'production';
 
   if (!isProd) {
