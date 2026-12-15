@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isDatabaseConfigured } from '../db/index.ts';
 import { serverSecrets } from '../db/schema.ts';
 
 export type ManagedSecretName = 'CSRF_SECRET' | 'TOTP_ENCRYPTION_KEY';
@@ -86,49 +86,62 @@ export function unsealSecretValue(storedValue: string, sealingKey: Buffer): stri
   return pt.toString('utf8');
 }
 
-async function loadOrPersistDevSecret(name: ManagedSecretName): Promise<Buffer> {
+function deriveMemoryDevSecret(name: ManagedSecretName): Buffer {
   const sealingKey = deriveDevSealingKey();
-  const existing = await db
-    .select()
-    .from(serverSecrets)
-    .where(eq(serverSecrets.name, name))
-    .limit(1);
+  return crypto.createHmac('sha256', sealingKey).update(`dev-secret:${name}`).digest();
+}
 
-  if (existing[0]?.secretHex) {
-    const raw = existing[0].secretHex;
-    if (raw.startsWith(SEAL_PREFIX)) {
-      const plaintextHex = unsealSecretValue(raw, sealingKey);
-      return crypto.createHash('sha256').update(plaintextHex).digest();
+async function loadOrPersistDevSecret(name: ManagedSecretName): Promise<Buffer> {
+  if (!isDatabaseConfigured()) {
+    return deriveMemoryDevSecret(name);
+  }
+  try {
+    const sealingKey = deriveDevSealingKey();
+    const existing = await db
+      .select()
+      .from(serverSecrets)
+      .where(eq(serverSecrets.name, name))
+      .limit(1);
+
+    if (existing[0]?.secretHex) {
+      const raw = existing[0].secretHex;
+      if (raw.startsWith(SEAL_PREFIX)) {
+        const plaintextHex = unsealSecretValue(raw, sealingKey);
+        return crypto.createHash('sha256').update(plaintextHex).digest();
+      }
+      // Transparently upgrade any legacy plaintext dev secret row to AES-256-GCM encrypted at rest
+      const sealed = sealSecretValue(raw, sealingKey);
+      await db
+        .update(serverSecrets)
+        .set({ secretHex: sealed })
+        .where(eq(serverSecrets.name, name));
+      return crypto.createHash('sha256').update(raw).digest();
     }
-    // Transparently upgrade any legacy plaintext dev secret row to AES-256-GCM encrypted at rest
-    const sealed = sealSecretValue(raw, sealingKey);
+
+    const generatedHex = crypto.randomBytes(32).toString('hex');
+    const sealedValue = sealSecretValue(generatedHex, sealingKey);
     await db
-      .update(serverSecrets)
-      .set({ secretHex: sealed })
-      .where(eq(serverSecrets.name, name));
-    return crypto.createHash('sha256').update(raw).digest();
+      .insert(serverSecrets)
+      .values({ name, secretHex: sealedValue })
+      .onConflictDoNothing({ target: serverSecrets.name });
+
+    const persisted = await db
+      .select()
+      .from(serverSecrets)
+      .where(eq(serverSecrets.name, name))
+      .limit(1);
+
+    if (!persisted[0]?.secretHex) {
+      throw new Error(`Failed to persist secret ${name} in PostgreSQL.`);
+    }
+    const rawPersisted = persisted[0].secretHex.startsWith(SEAL_PREFIX)
+      ? unsealSecretValue(persisted[0].secretHex, sealingKey)
+      : persisted[0].secretHex;
+    return crypto.createHash('sha256').update(rawPersisted).digest();
+  } catch (error) {
+    console.warn(`[AI Studio] Secret store DB unavailable for ${name}, using in-memory dev secret:`, error instanceof Error ? error.message : error);
+    return deriveMemoryDevSecret(name);
   }
-
-  const generatedHex = crypto.randomBytes(32).toString('hex');
-  const sealedValue = sealSecretValue(generatedHex, sealingKey);
-  await db
-    .insert(serverSecrets)
-    .values({ name, secretHex: sealedValue })
-    .onConflictDoNothing({ target: serverSecrets.name });
-
-  const persisted = await db
-    .select()
-    .from(serverSecrets)
-    .where(eq(serverSecrets.name, name))
-    .limit(1);
-
-  if (!persisted[0]?.secretHex) {
-    throw new Error(`Failed to persist secret ${name} in PostgreSQL.`);
-  }
-  const rawPersisted = persisted[0].secretHex.startsWith(SEAL_PREFIX)
-    ? unsealSecretValue(persisted[0].secretHex, sealingKey)
-    : persisted[0].secretHex;
-  return crypto.createHash('sha256').update(rawPersisted).digest();
 }
 
 export async function initializePersistentSecrets(): Promise<void> {
@@ -145,7 +158,7 @@ export async function initializePersistentSecrets(): Promise<void> {
       throw new Error(`Required production secret ${name} is not configured.`);
     }
 
-    // Non-production dev/preview: persist encrypted at rest in PostgreSQL so restarts preserve keys
+    // Non-production dev/preview: persist encrypted at rest in PostgreSQL when available, or memory fallback
     const durableKey = await loadOrPersistDevSecret(name);
     secretCache.set(name, durableKey);
   }

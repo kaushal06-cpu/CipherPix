@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { LogOut, Moon, Shield, Sun, User as UserIcon } from 'lucide-react';
+import { LogOut, Moon, Sun, User as UserIcon } from 'lucide-react';
+import { CipherPixLogo } from './components/CipherPixLogo';
 import {
   ComposeWizard,
   type GeneratedPngResult,
@@ -256,24 +257,24 @@ export default function App() {
   const unreadCount = inboxDrops.filter((d) => d.status === 'unread').length;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[var(--cp-bg)] text-[var(--cp-ink)] cp-canvas-grid">
       {/* Top Bar strictly following 3-zone contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 border-b border-[var(--cp-border)] bg-[var(--cp-surface)]/92 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
+          {/* Zone 1: Bespoke Wordmark */}
           <button
             type="button"
             onClick={() => navigate('compose')}
-            className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="whitespace-nowrap shrink-0 cursor-pointer focus-visible:rounded-md"
+            aria-label="CipherPix Home"
           >
-            <Shield className="h-5 w-5 text-blue-600 shrink-0" />
-            <span>CipherPix</span>
+            <CipherPixLogo size={30} />
           </button>
 
           {/* Zone 2: Clean single-line text nav links */}
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-medium"
+            className="hidden md:flex items-center gap-7 text-[13.5px] font-medium"
           >
             {(
               [
@@ -290,25 +291,31 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id)}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  className={`relative py-5 transition-colors duration-150 whitespace-nowrap shrink-0 ${
                     active
-                      ? 'border-blue-600 text-slate-900 dark:text-slate-50 font-semibold'
-                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'text-[var(--cp-ink)] font-semibold'
+                      : 'text-[var(--cp-ink-muted)] hover:text-[var(--cp-ink)]'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-0 h-[2px] bg-blue-700 dark:bg-blue-500"
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Primary Account / Theme Action */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Theme Switcher & Primary Account Action */}
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setDarkMode((v) => !v)}
               aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
+              className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[var(--cp-ink-muted)] hover:text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -318,9 +325,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => navigate('vault')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-3.5 h-9 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150 whitespace-nowrap shrink-0"
                 >
-                  <UserIcon className="h-3.5 w-3.5" />
+                  <UserIcon className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
                   <span className="max-w-[110px] truncate">
                     {userProfile?.username ? `@${userProfile.username}` : 'Account'}
                   </span>
@@ -329,7 +336,7 @@ export default function App() {
                   type="button"
                   onClick={handleSignOut}
                   aria-label="Sign out"
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-rose-600"
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 transition-colors duration-150"
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
@@ -338,7 +345,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleSignIn}
-                className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+                className="px-4 h-9 rounded-lg bg-[var(--cp-ink)] text-[var(--cp-bg)] text-xs font-semibold hover:opacity-90 transition-opacity duration-150 whitespace-nowrap shrink-0"
               >
                 Sign In
               </button>
@@ -349,7 +356,7 @@ export default function App() {
         {/* Compact mobile navigation row */}
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto"
+          className="md:hidden border-t border-[var(--cp-border)] px-3 py-1.5 flex items-center justify-between gap-1 overflow-x-auto"
         >
           {(
             [
@@ -366,10 +373,10 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigate(item.id)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 ${
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150 ${
                   active
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'bg-blue-700 dark:bg-blue-600 text-white'
+                    : 'text-[var(--cp-ink-muted)] hover:text-[var(--cp-ink)]'
                 }`}
               >
                 {item.label}
@@ -379,11 +386,11 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10">
         {authError && (
           <div
             role="alert"
-            className="mb-6 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3"
+            className="mb-6 rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 flex items-center justify-between gap-3"
           >
             <span>{authError}</span>
             <button
@@ -400,13 +407,13 @@ export default function App() {
           <div
             role="region"
             aria-label="Two-factor authentication check"
-            className="mb-6 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            className="mb-6 rounded-xl cp-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
           >
             <div className="space-y-1">
-              <p className="text-xs font-semibold text-blue-950 dark:text-blue-100">
+              <p className="text-xs font-semibold text-[var(--cp-ink)]">
                 Two-Factor Authentication Required
               </p>
-              <p className="text-xs text-blue-800 dark:text-blue-300">
+              <p className="text-xs text-[var(--cp-ink-muted)]">
                 Enter your 6-digit TOTP authenticator code to unlock inbox, contacts, and account actions.
               </p>
               {totpChallengeError && (
@@ -424,13 +431,13 @@ export default function App() {
                 value={totpChallengeCode}
                 onChange={(e) => setTotpChallengeCode(e.target.value)}
                 placeholder="6-digit code"
-                className="w-32 rounded-lg border border-blue-200 dark:border-blue-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                className="w-32 rounded-lg cp-well px-3 py-2 text-xs font-mono text-[var(--cp-ink)]"
               />
               <button
                 type="button"
                 onClick={handleVerifyTotpChallenge}
                 disabled={totpChallengeBusy}
-                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
+                className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold whitespace-nowrap transition-colors duration-150"
               >
                 {totpChallengeBusy ? 'Verifying...' : 'Unlock Account'}
               </button>
@@ -509,21 +516,21 @@ export default function App() {
         {view === 'security' && <HowItWorksPanel />}
       </main>
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 py-5 px-4 sm:px-6">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="border-t border-[var(--cp-border)] bg-[var(--cp-surface)]/75 py-5 px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--cp-ink-subtle)]">
           <span>CipherPix · End-to-end encrypted browser messaging</span>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-5">
             <button
               type="button"
               onClick={() => navigate('security')}
-              className="hover:text-slate-900 dark:hover:text-slate-100"
+              className="hover:text-[var(--cp-ink)] transition-colors duration-150"
             >
               Threat Model
             </button>
             <button
               type="button"
               onClick={() => navigate('decrypt')}
-              className="hover:text-slate-900 dark:hover:text-slate-100"
+              className="hover:text-[var(--cp-ink)] transition-colors duration-150"
             >
               Decrypt Media
             </button>

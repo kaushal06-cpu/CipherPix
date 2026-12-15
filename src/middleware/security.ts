@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import Redis from 'ioredis';
 import { sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isDatabaseConfigured } from '../db/index.ts';
 import { rateLimits } from '../db/schema.ts';
 import { getManagedSecret } from '../lib/secrets.ts';
 
@@ -260,6 +260,23 @@ async function consumePostgresWindow(
   return { count: row.count, ttlMs };
 }
 
+const memoryRateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function consumeMemoryWindow(
+  key: string,
+  windowMs: number,
+): { count: number; ttlMs: number } {
+  const now = Date.now();
+  const existing = memoryRateLimitBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    const next = { count: 1, resetAt: now + windowMs };
+    memoryRateLimitBuckets.set(key, next);
+    return { count: 1, ttlMs: windowMs };
+  }
+  existing.count += 1;
+  return { count: existing.count, ttlMs: Math.max(1000, existing.resetAt - now) };
+}
+
 export type RateLimitStoreFn = (
   key: string,
   windowMs: number,
@@ -282,9 +299,13 @@ export function createRateLimiter(options: {
         ({ count, ttlMs } = await options.store(key, options.windowMs));
       } else {
         const redis = getRedisClient();
-        ({ count, ttlMs } = redis
-          ? await consumeRedisWindow(redis, key, options.windowMs)
-          : await consumePostgresWindow(key, options.windowMs));
+        if (redis) {
+          ({ count, ttlMs } = await consumeRedisWindow(redis, key, options.windowMs));
+        } else if (isDatabaseConfigured()) {
+          ({ count, ttlMs } = await consumePostgresWindow(key, options.windowMs));
+        } else {
+          ({ count, ttlMs } = consumeMemoryWindow(key, options.windowMs));
+        }
       }
 
       const remaining = Math.max(0, options.maxRequests - count);

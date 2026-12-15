@@ -1,5 +1,6 @@
-import { Bell, Flame, Lock, Paperclip, RefreshCw, Shield, Trash2, Unlock } from 'lucide-react';
+import { Bell, Flame, Lock, Paperclip, RefreshCw, Trash2, Unlock } from 'lucide-react';
 import { authFetch } from '../lib/firebase';
+import { CipherPixMark } from './CipherPixLogo';
 
 export interface InboxDropItem {
   id: string;
@@ -74,22 +75,24 @@ export function InboxPanel({
 
   if (!isAuthenticated) {
     return (
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center space-y-4 max-w-xl mx-auto">
-        <Shield className="h-9 w-9 mx-auto text-blue-600" />
-        <div className="space-y-1.5">
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-50">
+      <div className="cp-surface rounded-xl p-10 sm:p-12 text-center space-y-5 max-w-xl mx-auto">
+        <div className="mx-auto w-fit">
+          <CipherPixMark size={38} className="text-[var(--cp-ink)]" />
+        </div>
+        <div className="space-y-2">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--cp-ink)]">
             Encrypted Inbox
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Sign in with Google to receive receiver-key encrypted PNGs from other CipherPix users
-            and view metadata-only delivery notifications. Passphrase and link-fragment modes work
-            without signing in.
+          <p className="text-sm text-[var(--cp-ink-muted)] leading-relaxed">
+            Sign in with Google to receive receiver-key encrypted containers from other CipherPix
+            users and view metadata-only delivery notifications. Passphrase and link-fragment modes
+            work without signing in.
           </p>
         </div>
         <button
           type="button"
           onClick={onSignIn}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-semibold transition-colors duration-150"
         >
           <span>Sign In with Google</span>
         </button>
@@ -99,13 +102,13 @@ export function InboxPanel({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[var(--cp-border)] pb-6">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--cp-ink)]">
             Encrypted Inbox
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Server stores only ciphertext containers (PNG/WAV/Video), expiry timestamps, and read
+          <p className="mt-1.5 text-sm text-[var(--cp-ink-muted)]">
+            Server stores only ciphertext containers (PNG, WAV, Video), expiry timestamps, and read
             state.
           </p>
         </div>
@@ -114,7 +117,7 @@ export function InboxPanel({
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] whitespace-nowrap shrink-0 transition-colors duration-150"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>Refresh Inbox</span>
@@ -123,18 +126,18 @@ export function InboxPanel({
 
       {/* Zero-content metadata notifications */}
       {unreadNotifs.length > 0 && (
-        <div className="rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50 dark:bg-blue-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs text-blue-900 dark:text-blue-200">
-            <Bell className="h-4 w-4 text-blue-600 shrink-0" />
+        <div className="rounded-xl border border-blue-300 dark:border-blue-800/80 bg-blue-50/80 dark:bg-blue-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 text-xs text-blue-950 dark:text-blue-200">
+            <Bell className="h-4 w-4 text-blue-700 dark:text-blue-400 shrink-0" />
             <span>
-              <strong>{unreadNotifs.length} new encrypted image(s)</strong> arrived in your inbox
-              (notifications contain zero message content).
+              <strong>{unreadNotifs.length} new encrypted container(s)</strong> arrived in your
+              inbox (notifications contain zero message content).
             </span>
           </div>
           <button
             type="button"
             onClick={handleMarkNotificationsRead}
-            className="text-xs font-semibold text-blue-700 dark:text-blue-300 hover:underline whitespace-nowrap shrink-0"
+            className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
           >
             Mark All Read
           </button>
@@ -142,35 +145,35 @@ export function InboxPanel({
       )}
 
       {/* Inbox Drops List */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <div className="cp-surface rounded-xl overflow-hidden">
         {drops.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <Lock className="h-7 w-7 mx-auto text-slate-400" />
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              No encrypted images in your inbox
+          <div className="p-12 text-center space-y-2.5">
+            <Lock className="h-7 w-7 mx-auto text-[var(--cp-ink-subtle)]" />
+            <p className="font-display text-base font-semibold text-[var(--cp-ink)]">
+              No encrypted containers in your inbox
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Publish your ECDH public key in Vault & Keys so contacts can send encrypted PNGs
-              directly to your handle.
+            <p className="text-xs text-[var(--cp-ink-muted)] max-w-md mx-auto leading-relaxed">
+              Publish your ECDH public key in Vault &amp; Keys so contacts can send encrypted
+              containers directly to your handle.
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          <div className="divide-y divide-[var(--cp-border)]">
             {drops.map((drop) => (
               <div
                 key={drop.id}
-                className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[var(--cp-well)]/60 transition-colors duration-150"
               >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--cp-ink)]">
                     <span>From: {drop.senderUsername ? `@${drop.senderUsername}` : 'Anonymous'}</span>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                    <span aria-hidden="true" className="text-[var(--cp-ink-subtle)]">
                       ·
                     </span>
                     <span
                       className={`text-xs font-semibold ${
                         drop.status === 'unread'
-                          ? 'text-blue-600 dark:text-blue-400'
+                          ? 'text-blue-700 dark:text-blue-400'
                           : drop.status === 'burned'
                             ? 'text-rose-600 dark:text-rose-400'
                             : 'text-emerald-700 dark:text-emerald-400'
@@ -184,7 +187,7 @@ export function InboxPanel({
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--cp-ink-muted)]">
                     <span className="font-mono tabular-nums">
                       {(drop.byteSize / 1024).toFixed(1)} KB
                     </span>
@@ -214,7 +217,7 @@ export function InboxPanel({
                     {drop.burnAfterReading && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                        <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
                           <Flame className="h-3 w-3" />
                           Burn on read
                         </span>
@@ -232,7 +235,7 @@ export function InboxPanel({
                     type="button"
                     disabled={drop.status === 'burned'}
                     onClick={() => onOpenDrop(drop.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap transition-colors duration-150"
                   >
                     <Unlock className="h-3.5 w-3.5" />
                     <span>{drop.status === 'burned' ? 'Burned' : 'Decrypt'}</span>
@@ -241,7 +244,7 @@ export function InboxPanel({
                     type="button"
                     onClick={() => handleDeleteDrop(drop.id)}
                     aria-label={`Delete drop ${drop.id}`}
-                    className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 dark:hover:border-rose-800"
+                    className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[var(--cp-border)] text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 transition-colors duration-150"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -253,38 +256,41 @@ export function InboxPanel({
       </div>
 
       {/* Audit-Safe Metadata Log */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Audit-Safe Activity Log (Metadata Only)
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Records only timestamps, event types, and drop IDs — never message plaintext or keys.
-          </p>
+      <div className="cp-surface rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[var(--cp-border)]">
+          <div>
+            <h2 className="font-display text-base font-semibold text-[var(--cp-ink)]">
+              Audit-Safe Activity Log
+            </h2>
+            <p className="text-xs text-[var(--cp-ink-muted)]">
+              Records only timestamps, event types, and drop IDs — never message plaintext or keys.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-[var(--cp-ink-subtle)]">Metadata Only</span>
         </div>
 
         {auditLogs.length === 0 ? (
-          <p className="text-xs text-slate-500 dark:text-slate-400">No events recorded yet.</p>
+          <p className="text-xs text-[var(--cp-ink-muted)]">No events recorded yet.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                  <th className="py-2 pr-4 font-medium">Event</th>
-                  <th className="py-2 pr-4 font-medium">Drop ID</th>
-                  <th className="py-2 font-medium text-right">Timestamp</th>
+                <tr className="border-b border-[var(--cp-border)] text-[var(--cp-ink-subtle)]">
+                  <th className="py-2.5 pr-4 font-semibold">Event</th>
+                  <th className="py-2.5 pr-4 font-semibold">Drop ID</th>
+                  <th className="py-2.5 font-semibold text-right">Timestamp</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <tbody className="divide-y divide-[var(--cp-border)]">
                 {auditLogs.slice(0, 12).map((log) => (
-                  <tr key={log.id}>
-                    <td className="py-2 pr-4 font-mono text-slate-800 dark:text-slate-200">
+                  <tr key={log.id} className="h-10">
+                    <td className="py-2 pr-4 font-mono text-[var(--cp-ink)]">
                       {log.event}
                     </td>
-                    <td className="py-2 pr-4 font-mono text-slate-500 dark:text-slate-400">
+                    <td className="py-2 pr-4 font-mono text-[var(--cp-ink-muted)]">
                       {log.dropId ?? '—'}
                     </td>
-                    <td className="py-2 font-mono tabular-nums text-right text-slate-500 dark:text-slate-400">
+                    <td className="py-2 font-mono tabular-nums text-right text-[var(--cp-ink-muted)]">
                       {new Date(log.createdAt).toLocaleString()}
                     </td>
                   </tr>

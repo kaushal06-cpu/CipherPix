@@ -40,6 +40,7 @@ import {
 import { csrfFetch } from '../lib/firebase';
 import { loadEncryptedVaultFromDevice } from '../lib/localVault';
 import type { ContainerCarrierType, GeneratedPngResult } from './ComposeWizard';
+import { CipherPixMark } from './CipherPixLogo';
 
 interface DecryptStudioProps {
   activeDropId: string | null;
@@ -393,13 +394,16 @@ export function DecryptStudio({
           : null;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+    <div className="space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[var(--cp-border)] pb-6">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          <p className="text-xs font-mono text-blue-700 dark:text-blue-400 mb-2">
+            Client-Side Verification &amp; Decryption
+          </p>
+          <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-[-0.025em] text-[var(--cp-ink)]">
             Decrypt a CipherPix File
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+          <p className="mt-2 text-sm sm:text-[15px] text-[var(--cp-ink-muted)] max-w-2xl">
             Drop an encrypted PNG, WAV audio, or MP4/WebM video below — parsing and decryption run
             solely in your browser.
           </p>
@@ -409,16 +413,16 @@ export function DecryptStudio({
           <button
             type="button"
             onClick={handleLoadLastGenerated}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] whitespace-nowrap shrink-0 transition-colors duration-150"
           >
-            <FileCheck2 className="h-4 w-4 text-blue-600" />
+            <FileCheck2 className="h-4 w-4 text-blue-700 dark:text-blue-400" />
             <span>Load Last Generated {lastGeneratedPng.fileExtension.toUpperCase()}</span>
           </button>
         )}
       </div>
 
       {loadingDrop && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+        <div className="cp-surface rounded-xl p-8 text-center text-sm text-[var(--cp-ink-muted)]">
           Fetching encrypted media from drop storage...
         </div>
       )}
@@ -426,7 +430,7 @@ export function DecryptStudio({
       {dropLoadError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 p-5 flex items-start gap-3 text-sm text-rose-800 dark:text-rose-200"
+          className="rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 p-5 flex items-start gap-3 text-sm text-rose-900 dark:text-rose-200"
         >
           <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" />
           <div>
@@ -438,7 +442,7 @@ export function DecryptStudio({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Dropzone & Packet Inspection */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="lg:col-span-5 space-y-5">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -446,16 +450,22 @@ export function DecryptStudio({
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
-            className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors ${
+            className={`relative rounded-xl border p-6 text-center transition-colors duration-150 ${
               dragging
-                ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30'
-                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
+                ? 'border-blue-700 dark:border-blue-500 bg-blue-50/60 dark:bg-blue-950/30'
+                : 'border-[var(--cp-border)] bg-[var(--cp-surface)]'
             }`}
           >
+            {/* Subtle optical viewfinder corner ticks */}
+            <span aria-hidden="true" className="pointer-events-none absolute top-2.5 left-2.5 w-3 h-3 border-t-2 border-l-2 border-[var(--cp-border-strong)]" />
+            <span aria-hidden="true" className="pointer-events-none absolute top-2.5 right-2.5 w-3 h-3 border-t-2 border-r-2 border-[var(--cp-border-strong)]" />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-2.5 left-2.5 w-3 h-3 border-b-2 border-l-2 border-[var(--cp-border-strong)]" />
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-2.5 right-2.5 w-3 h-3 border-b-2 border-r-2 border-[var(--cp-border-strong)]" />
+
             {imagePreviewUrl ? (
-              <div className="space-y-3">
+              <div className="space-y-4">
                 {previewMediaType === 'audio' ? (
-                  <div className="rounded-lg bg-slate-100 dark:bg-slate-950 p-4">
+                  <div className="cp-well rounded-lg p-4">
                     <audio controls src={imagePreviewUrl} className="w-full" />
                   </div>
                 ) : previewMediaType === 'video' ? (
@@ -469,7 +479,7 @@ export function DecryptStudio({
                     />
                   </div>
                 ) : (
-                  <div className="h-44 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-950 p-2 overflow-hidden">
+                  <div className="h-44 flex items-center justify-center cp-well rounded-lg p-2 overflow-hidden">
                     <img
                       src={imagePreviewUrl}
                       alt="Uploaded encrypted CipherPix preview"
@@ -481,26 +491,26 @@ export function DecryptStudio({
                 )}
                 <label
                   htmlFor="decrypt-file-input"
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] cursor-pointer transition-colors duration-150"
                 >
                   <Upload className="h-3.5 w-3.5" />
                   <span>Choose Another File</span>
                 </label>
               </div>
             ) : (
-              <div className="py-8 space-y-3">
-                <Upload className="h-8 w-8 mx-auto text-slate-400" />
+              <div className="py-9 space-y-4">
+                <Upload className="h-7 w-7 mx-auto text-[var(--cp-ink-subtle)]" />
                 <div className="space-y-1">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <p className="font-display text-base font-semibold text-[var(--cp-ink)]">
                     Drag &amp; drop an encrypted PNG, WAV, or Video
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-[var(--cp-ink-muted)]">
                     Supports PNG pixels/LSB, 16-bit WAV audio, and MP4/WebM containers
                   </p>
                 </div>
                 <label
                   htmlFor="decrypt-file-input"
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition-colors duration-150"
                 >
                   <span>Select Media File</span>
                 </label>
@@ -518,7 +528,7 @@ export function DecryptStudio({
           {parseError && (
             <div
               role="alert"
-              className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200"
+              className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 flex items-start gap-3 text-xs text-amber-950 dark:text-amber-200"
             >
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <div className="space-y-1">
@@ -529,21 +539,19 @@ export function DecryptStudio({
           )}
 
           {parsedPacket && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+            <div className="cp-surface rounded-xl p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400 pb-2.5 border-b border-[var(--cp-border)]">
                 <ShieldCheck className="h-4 w-4" />
-                <span>Valid CipherPix Header & CRC32 Verified</span>
+                <span>Valid CipherPix Header &amp; CRC32 Verified</span>
               </div>
-              <dl className="space-y-2 text-xs">
-                <div className="flex justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800">
-                  <dt className="text-slate-500 dark:text-slate-400">Encryption</dt>
-                  <dd className="font-medium text-slate-900 dark:text-slate-100 text-right">
-                    {modeLabel}
-                  </dd>
+              <dl className="divide-y divide-[var(--cp-border)] text-xs">
+                <div className="flex justify-between gap-2 py-2">
+                  <dt className="text-[var(--cp-ink-muted)]">Encryption</dt>
+                  <dd className="font-medium text-[var(--cp-ink)] text-right">{modeLabel}</dd>
                 </div>
-                <div className="flex justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800">
-                  <dt className="text-slate-500 dark:text-slate-400">Carrier</dt>
-                  <dd className="font-mono text-slate-900 dark:text-slate-100">
+                <div className="flex justify-between gap-2 py-2">
+                  <dt className="text-[var(--cp-ink-muted)]">Carrier</dt>
+                  <dd className="font-mono text-[var(--cp-ink)]">
                     {carrierType === 'noise'
                       ? 'Raw RGB Noise (PNG)'
                       : carrierType === 'audio-pcm'
@@ -557,18 +565,18 @@ export function DecryptStudio({
                               : `Image Stego (${carrierType})`}
                   </dd>
                 </div>
-                <div className="flex justify-between gap-2 py-1">
-                  <dt className="text-slate-500 dark:text-slate-400">Ciphertext Size</dt>
-                  <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                <div className="flex justify-between gap-2 py-2">
+                  <dt className="text-[var(--cp-ink-muted)]">Ciphertext Size</dt>
+                  <dd className="font-mono tabular-nums text-[var(--cp-ink)]">
                     {parsedPacket.ciphertext.length.toLocaleString()} B
                   </dd>
                 </div>
               </dl>
 
               {dropMeta && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1">
-                    <Flame className="h-3.5 w-3.5 text-amber-600" />
+                <div className="pt-2.5 border-t border-[var(--cp-border)] flex items-center justify-between text-xs text-[var(--cp-ink-muted)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Flame className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
                     {dropMeta.burnAfterReading ? 'Burns after reading' : 'Standard drop'}
                   </span>
                   <span className="font-mono tabular-nums">
@@ -583,12 +591,14 @@ export function DecryptStudio({
         {/* Right: Unlock & Browser-Only Plaintext Reveal */}
         <div className="lg:col-span-7 space-y-5">
           {!parsedPacket && !parseError && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
-              <Lock className="h-7 w-7 mx-auto text-slate-400" />
-              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <div className="cp-surface rounded-xl p-10 text-center space-y-3">
+              <div className="mx-auto w-fit">
+                <CipherPixMark size={32} className="text-[var(--cp-ink-subtle)]" />
+              </div>
+              <p className="font-display text-base font-semibold text-[var(--cp-ink)]">
                 Waiting for an encrypted media file
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+              <p className="text-xs text-[var(--cp-ink-muted)] max-w-md mx-auto leading-relaxed">
                 Upload a CipherPix PNG, WAV, or MP4/WebM file — or open a secure link — to inspect
                 its cryptographic header and unlock its contents locally.
               </p>
@@ -596,16 +606,19 @@ export function DecryptStudio({
           )}
 
           {parsedPacket && !decrypted && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Unlock Message in Browser
-              </h2>
+            <div className="cp-surface rounded-xl p-6 sm:p-7 space-y-5">
+              <div className="flex items-center gap-2.5 pb-3 border-b border-[var(--cp-border)]">
+                <Lock className="h-4 w-4 text-blue-700 dark:text-blue-400" />
+                <h2 className="font-display text-base font-semibold text-[var(--cp-ink)]">
+                  Unlock Message in Browser
+                </h2>
+              </div>
 
               {parsedPacket.mode === EncryptionMode.Passphrase && (
                 <div className="space-y-2">
                   <label
                     htmlFor="decrypt-passphrase"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
                   >
                     Enter Shared Passphrase
                   </label>
@@ -619,13 +632,13 @@ export function DecryptStudio({
                         if (e.key === 'Enter') void handleUnlockAndDecrypt();
                       }}
                       placeholder="Passphrase provided by sender..."
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-4 pr-11 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full rounded-lg cp-well pl-4 pr-11 py-2.5 text-sm text-[var(--cp-ink)]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassphrase((v) => !v)}
                       aria-label={showPassphrase ? 'Hide passphrase' : 'Show passphrase'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--cp-ink-subtle)] hover:text-[var(--cp-ink)]"
                     >
                       {showPassphrase ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -637,9 +650,9 @@ export function DecryptStudio({
                 <div className="space-y-2">
                   <label
                     htmlFor="decrypt-fragment-key"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
                   >
-                    URL Fragment Key (<code className="font-mono">#k=...</code>)
+                    URL Fragment Key (<code className="font-mono text-[var(--cp-ink)]">#k=...</code>)
                   </label>
                   <input
                     id="decrypt-fragment-key"
@@ -647,7 +660,7 @@ export function DecryptStudio({
                     value={fragmentKey}
                     onChange={(e) => setFragmentKey(e.target.value)}
                     placeholder="Auto-filled from #k=... link fragment"
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full rounded-lg cp-well px-3.5 py-2.5 text-xs font-mono text-[var(--cp-ink)]"
                   />
                 </div>
               )}
@@ -655,7 +668,7 @@ export function DecryptStudio({
               {parsedPacket.mode === EncryptionMode.ReceiverKey && (
                 <div className="space-y-3">
                   {unlockedPrivateKey ? (
-                    <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                       <KeyRound className="h-4 w-4" />
                       <span>Device ECDH private key is unlocked in browser memory.</span>
                     </div>
@@ -663,7 +676,7 @@ export function DecryptStudio({
                     <div className="space-y-2">
                       <label
                         htmlFor="decrypt-vault-pw"
-                        className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                        className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
                       >
                         Device Keypair Vault Password
                       </label>
@@ -676,12 +689,12 @@ export function DecryptStudio({
                           if (e.key === 'Enter') void handleUnlockAndDecrypt();
                         }}
                         placeholder="Enter vault password to unwrap your private key..."
-                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        className="w-full rounded-lg cp-well px-3.5 py-2.5 text-sm text-[var(--cp-ink)]"
                       />
                     </div>
                   ) : (
                     <p className="text-xs text-amber-700 dark:text-amber-300">
-                      No device keypair found in this browser. Open <strong>Vault & Keys</strong> to
+                      No device keypair found in this browser. Open <strong>Vault &amp; Keys</strong> to
                       generate or import your encrypted key backup.
                     </p>
                   )}
@@ -691,7 +704,7 @@ export function DecryptStudio({
               {decryptError && (
                 <div
                   role="alert"
-                  className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs font-medium text-rose-800 dark:text-rose-200 flex items-start gap-2.5"
+                  className="rounded-lg border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs font-medium text-rose-900 dark:text-rose-200 flex items-start gap-2.5"
                 >
                   <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                   <span>{decryptError}</span>
@@ -702,7 +715,7 @@ export function DecryptStudio({
                 type="button"
                 onClick={handleUnlockAndDecrypt}
                 disabled={decrypting}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors duration-150 whitespace-nowrap"
               >
                 <Unlock className="h-4 w-4" />
                 <span>{decrypting ? 'Deriving Key & Decrypting...' : 'Decrypt Message'}</span>
@@ -711,28 +724,28 @@ export function DecryptStudio({
           )}
 
           {decrypted && (
-            <div className="rounded-xl border border-emerald-300 dark:border-emerald-800/70 bg-white dark:bg-slate-900 p-6 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+            <div className="cp-surface rounded-xl border-emerald-500/60 dark:border-emerald-700/70 p-6 sm:p-7 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--cp-border)] pb-4">
                 <div className="flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
                   <ShieldCheck className="h-4 w-4" />
                   <span>Decrypted in Browser Only</span>
                 </div>
-                <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                <div className="flex items-center gap-3 text-xs text-[var(--cp-ink-muted)]">
+                  <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
                     <Clock className="h-3.5 w-3.5" />
                     Auto-hides in {autoHideSeconds}s
                   </span>
                   <button
                     type="button"
                     onClick={() => setDecrypted(null)}
-                    className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    className="px-3 py-1.5 rounded-lg border border-[var(--cp-border)] font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
                   >
                     Hide Now
                   </button>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 text-sm text-slate-900 dark:text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
+              <div className="cp-well rounded-lg p-4 text-sm sm:text-[15px] text-[var(--cp-ink)] whitespace-pre-wrap break-words leading-relaxed">
                 {decrypted.message || '(No text body — file attachment only)'}
               </div>
 
@@ -741,7 +754,7 @@ export function DecryptStudio({
                   <button
                     type="button"
                     onClick={handleCopyDecrypted}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--cp-ink)] text-[var(--cp-bg)] text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-90 transition-opacity duration-150"
                   >
                     {copiedMsg ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copiedMsg ? 'Copied Plaintext' : 'Copy Message'}</span>
@@ -751,7 +764,7 @@ export function DecryptStudio({
                     <button
                       type="button"
                       onClick={handleDownloadAttachment}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-xs font-semibold whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-xs font-semibold whitespace-nowrap shrink-0"
                     >
                       <Download className="h-3.5 w-3.5" />
                       <span>
@@ -762,7 +775,7 @@ export function DecryptStudio({
                   )}
                 </div>
 
-                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-mono tabular-nums text-[var(--cp-ink-subtle)]">
                   Signed timestamp: {new Date(decrypted.createdAt).toLocaleString()}
                 </span>
               </div>

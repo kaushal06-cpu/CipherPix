@@ -362,346 +362,365 @@ export function VaultContactsPanel({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-          Keypair Vault & Contacts
+    <div className="space-y-8">
+      <div className="border-b border-[var(--cp-border)] pb-6">
+        <p className="text-xs font-mono text-blue-700 dark:text-blue-400 mb-2">
+          Device Cryptography &amp; Identity Directory
+        </p>
+        <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-[-0.025em] text-[var(--cp-ink)]">
+          Keypair Vault &amp; Contacts
         </h1>
-        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+        <p className="mt-2 text-sm sm:text-[15px] text-[var(--cp-ink-muted)] max-w-3xl">
           Private keys stay encrypted on your device with PBKDF2 + AES-256-GCM and never leave your
           browser.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Device Keypair Vault */}
-        <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Device ECDH P-256 Keypair
-            </h2>
-            {vault && (
-              <span
-                className={`text-xs font-semibold ${
-                  unlockedPrivateKey
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400'
-                }`}
-              >
-                {unlockedPrivateKey ? 'Unlocked in Memory' : 'Locked on Device'}
-              </span>
+      {/* Unified two-column architectural sheet */}
+      <div className="cp-surface rounded-xl overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--cp-border)]">
+          {/* Left: Device Keypair Vault */}
+          <div className="lg:col-span-6 p-6 sm:p-7 space-y-5">
+            <div className="flex items-center justify-between gap-4 pb-3 border-b border-[var(--cp-border)]">
+              <h2 className="font-display text-base font-semibold text-[var(--cp-ink)]">
+                Device ECDH P-256 Keypair
+              </h2>
+              {vault && (
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                    unlockedPrivateKey
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {unlockedPrivateKey ? (
+                    <Unlock className="h-3.5 w-3.5" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5" />
+                  )}
+                  <span>{unlockedPrivateKey ? 'Unlocked in Memory' : 'Locked on Device'}</span>
+                </span>
+              )}
+            </div>
+
+            {vaultErr && (
+              <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{vaultErr}</p>
             )}
-          </div>
+            {vaultMsg && (
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                {vaultMsg}
+              </p>
+            )}
 
-          {vaultErr && (
-            <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{vaultErr}</p>
-          )}
-          {vaultMsg && (
-            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              {vaultMsg}
-            </p>
-          )}
-
-          {vault ? (
-            <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
-                <QrCodeCanvas
-                  value={`cipherpix:ecdh-p256:${vault.fingerprint}:${vault.publicKeySpki}`}
-                  size={128}
-                  alt="Your public key fingerprint QR code"
-                />
-                <div className="flex-1 min-w-0 space-y-2">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Public Key SHA-256 Fingerprint
-                  </p>
-                  <p className="text-xs font-mono leading-relaxed text-slate-900 dark:text-slate-100 break-words">
-                    {vault.fingerprint}
-                  </p>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleExportBackup}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Export Backup</span>
-                    </button>
-                    {isAuthenticated && userProfile?.keyFingerprint !== vault.fingerprint && (
+            {vault ? (
+              <div className="space-y-5">
+                <div className="flex flex-col sm:flex-row gap-5 items-start sm:items-center">
+                  <div className="p-2 rounded-lg bg-white border border-[var(--cp-border)] shrink-0">
+                    <QrCodeCanvas
+                      value={`cipherpix:ecdh-p256:${vault.fingerprint}:${vault.publicKeySpki}`}
+                      size={120}
+                      alt="Your public key fingerprint QR code"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <p className="text-xs font-semibold text-[var(--cp-ink-muted)]">
+                      Public Key SHA-256 Fingerprint
+                    </p>
+                    <p className="text-xs font-mono leading-relaxed text-[var(--cp-ink)] break-words">
+                      {vault.fingerprint}
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={handlePublishPublicKey}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                        onClick={handleExportBackup}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
                       >
-                        <KeyRound className="h-3.5 w-3.5" />
-                        <span>Sync Public Key</span>
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Export Backup</span>
                       </button>
-                    )}
+                      {isAuthenticated && userProfile?.keyFingerprint !== vault.fingerprint && (
+                        <button
+                          type="button"
+                          onClick={handlePublishPublicKey}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition-colors duration-150"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          <span>Sync Public Key</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {unlockedPrivateKey ? (
-                <button
-                  type="button"
-                  onClick={onLockPrivateKey}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>Lock Private Key in Memory</span>
-                </button>
-              ) : (
+                {unlockedPrivateKey ? (
+                  <button
+                    type="button"
+                    onClick={onLockPrivateKey}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Lock Private Key in Memory</span>
+                  </button>
+                ) : (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      aria-label="Unlock vault password"
+                      value={unlockPassword}
+                      onChange={(e) => setUnlockPassword(e.target.value)}
+                      placeholder="Enter vault password to unlock..."
+                      className="flex-1 rounded-lg cp-well px-3.5 py-2 text-xs text-[var(--cp-ink)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleUnlockVault}
+                      disabled={vaultBusy}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150"
+                    >
+                      <Unlock className="h-3.5 w-3.5" />
+                      <span>Unlock</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <p className="text-xs text-[var(--cp-ink-muted)] leading-relaxed">
+                  Generate a browser-only ECDH keypair so peers can encrypt containers exclusively
+                  for you. Your private key is wrapped with PBKDF2 (600,000 iterations) before
+                  touching local storage.
+                </p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="password"
-                    aria-label="Unlock vault password"
-                    value={unlockPassword}
-                    onChange={(e) => setUnlockPassword(e.target.value)}
-                    placeholder="Enter vault password to unlock..."
-                    className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    aria-label="New vault password"
+                    value={newVaultPassword}
+                    onChange={(e) => setNewVaultPassword(e.target.value)}
+                    placeholder="Create vault password (8+ chars)..."
+                    className="flex-1 rounded-lg cp-well px-3.5 py-2 text-xs text-[var(--cp-ink)]"
                   />
                   <button
                     type="button"
-                    onClick={handleUnlockVault}
+                    onClick={handleGenerateKeypair}
                     disabled={vaultBusy}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors duration-150"
                   >
-                    <Unlock className="h-3.5 w-3.5" />
-                    <span>Unlock</span>
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>{vaultBusy ? 'Generating...' : 'Generate Keypair'}</span>
                   </button>
                 </div>
-              )}
+              </div>
+            )}
+
+            <div className="pt-4 border-t border-[var(--cp-border)] flex items-center justify-between gap-3">
+              <span className="text-xs text-[var(--cp-ink-muted)]">
+                Have an exported <code className="font-mono text-[var(--cp-ink)]">.json</code> key backup?
+              </span>
+              <label
+                htmlFor="import-backup-file"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] cursor-pointer whitespace-nowrap shrink-0 transition-colors duration-150"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Backup</span>
+              </label>
+              <input
+                id="import-backup-file"
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportBackup}
+                className="sr-only"
+              />
             </div>
-          ) : (
-            <div className="space-y-4">
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Generate a browser-only ECDH keypair so peers can encrypt PNGs exclusively for
-                you. Your private key is wrapped with PBKDF2 (600,000 iterations) before touching
-                local storage.
-              </p>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="password"
-                  aria-label="New vault password"
-                  value={newVaultPassword}
-                  onChange={(e) => setNewVaultPassword(e.target.value)}
-                  placeholder="Create vault password (8+ chars)..."
-                  className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-xs text-slate-900 dark:text-slate-100"
-                />
+          </div>
+
+          {/* Right: Account, Verification & Optional 2FA */}
+          <div className="lg:col-span-6 p-6 sm:p-7 space-y-5">
+            <h2 className="font-display text-base font-semibold text-[var(--cp-ink)] pb-3 border-b border-[var(--cp-border)]">
+              Account, Verification &amp; 2FA
+            </h2>
+
+            {!isAuthenticated || !userProfile ? (
+              <div className="space-y-4">
+                <p className="text-xs text-[var(--cp-ink-muted)] leading-relaxed">
+                  Sign in with Google to reserve a CipherPix{' '}
+                  <code className="font-mono text-[var(--cp-ink)]">@handle</code>, publish your
+                  public key to the directory, enable optional TOTP 2FA, and sync verified contacts.
+                </p>
                 <button
                   type="button"
-                  onClick={handleGenerateKeypair}
-                  disabled={vaultBusy}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                  onClick={onSignIn}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition-colors duration-150"
                 >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>{vaultBusy ? 'Generating...' : 'Generate Keypair'}</span>
+                  <span>Sign In with Google</span>
                 </button>
               </div>
-            </div>
-          )}
-
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              Have an exported <code className="font-mono">.json</code> key backup?
-            </span>
-            <label
-              htmlFor="import-backup-file"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <span>Import Backup</span>
-            </label>
-            <input
-              id="import-backup-file"
-              type="file"
-              accept="application/json,.json"
-              onChange={handleImportBackup}
-              className="sr-only"
-            />
-          </div>
-        </div>
-
-        {/* Right: Account, Verification & Optional 2FA */}
-        <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Account, Email Verification & 2FA
-          </h2>
-
-          {!isAuthenticated || !userProfile ? (
-            <div className="space-y-3">
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Sign in with Google to reserve a CipherPix <code className="font-mono">@handle</code>
-                , publish your public key to the directory, enable optional TOTP 2FA, and sync
-                verified contacts to Cloud SQL PostgreSQL.
-              </p>
-              <button
-                type="button"
-                onClick={onSignIn}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-              >
-                <span>Sign In with Google</span>
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-600 dark:text-slate-300">{userProfile.email}</span>
-                <span
-                  className={`font-semibold ${
-                    userProfile.emailVerified
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-amber-600'
-                  }`}
-                >
-                  {userProfile.emailVerified ? 'Email Verified' : 'Email Unverified'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="account-username"
-                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-mono text-[var(--cp-ink-muted)]">{userProfile.email}</span>
+                  <span
+                    className={`font-semibold ${
+                      userProfile.emailVerified
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
                   >
-                    CipherPix Handle
-                  </label>
-                  <input
-                    id="account-username"
-                    type="text"
-                    value={usernameInput}
-                    onChange={(e) => setUsernameInput(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
-                  />
+                    {userProfile.emailVerified ? 'Email Verified' : 'Email Unverified'}
+                  </span>
                 </div>
-                <div className="flex items-end">
-                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pb-2">
-                    <input
-                      type="checkbox"
-                      checked={notifyToggle}
-                      onChange={(e) => setNotifyToggle(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                    />
-                    <span>Notify on new encrypted image</span>
-                  </label>
-                </div>
-              </div>
 
-              <button
-                type="button"
-                onClick={handleSaveAccountSettings}
-                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                Save Preferences
-              </button>
-
-              {accountMsg && (
-                <p className="text-xs font-medium text-blue-600 dark:text-blue-400">{accountMsg}</p>
-              )}
-
-              {/* Optional TOTP 2FA */}
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs">
-                    <span className="font-semibold text-slate-900 dark:text-slate-100 block">
-                      Two-Factor Authentication (TOTP)
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {userProfile.totpEnabled ? 'Active on account' : 'Optional authenticator app protection'}
-                    </span>
-                  </div>
-                  {userProfile.totpEnabled ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowDisable2fa((v) => !v)}
-                      className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-600 dark:text-rose-400"
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="account-username"
+                      className="block text-xs font-semibold text-[var(--cp-ink-muted)] mb-1.5"
                     >
-                      {showDisable2fa ? 'Cancel' : 'Disable 2FA'}
-                    </button>
-                  ) : (
-                    !totpSetup && (
-                      <button
-                        type="button"
-                        onClick={handleStart2fa}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold"
-                      >
-                        Enable 2FA
-                      </button>
-                    )
-                  )}
+                      CipherPix Handle
+                    </label>
+                    <input
+                      id="account-username"
+                      type="text"
+                      value={usernameInput}
+                      onChange={(e) => setUsernameInput(e.target.value)}
+                      className="w-full rounded-lg cp-well px-3 py-2 text-xs font-mono text-[var(--cp-ink)]"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <label className="flex items-center gap-2 text-xs text-[var(--cp-ink-muted)] cursor-pointer pb-2">
+                      <input
+                        type="checkbox"
+                        checked={notifyToggle}
+                        onChange={(e) => setNotifyToggle(e.target.checked)}
+                        className="h-4 w-4 rounded border-[var(--cp-border-strong)] accent-blue-700"
+                      />
+                      <span>Notify on new encrypted container</span>
+                    </label>
+                  </div>
                 </div>
 
-                {userProfile.totpEnabled && showDisable2fa && (
-                  <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 p-3 space-y-2">
-                    <p className="text-xs text-rose-900 dark:text-rose-200">
-                      Confirm your current 6-digit authenticator code to disable 2FA:
-                    </p>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={disableTotpCode}
-                        onChange={(e) => setDisableTotpCode(e.target.value)}
-                        placeholder="6-digit code"
-                        className="w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleDisable2fa}
-                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                      >
-                        Confirm Disable
-                      </button>
-                    </div>
-                  </div>
+                <button
+                  type="button"
+                  onClick={handleSaveAccountSettings}
+                  className="px-4 py-2 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
+                >
+                  Save Preferences
+                </button>
+
+                {accountMsg && (
+                  <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                    {accountMsg}
+                  </p>
                 )}
 
-                {totpSetup && (
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 flex flex-col sm:flex-row gap-4 items-center">
-                    <QrCodeCanvas value={totpSetup.otpauthUri} size={116} alt="TOTP 2FA QR Code" />
-                    <div className="flex-1 space-y-2 w-full">
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        Scan with Google Authenticator or 1Password, or enter secret:{' '}
-                        <code className="font-mono font-semibold">{totpSetup.secret}</code>
+                {/* Optional TOTP 2FA */}
+                <div className="pt-4 border-t border-[var(--cp-border)] space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="text-xs">
+                      <span className="font-semibold text-[var(--cp-ink)] block">
+                        Two-Factor Authentication (TOTP)
+                      </span>
+                      <span className="text-[var(--cp-ink-muted)]">
+                        {userProfile.totpEnabled
+                          ? 'Active on account'
+                          : 'Optional authenticator app protection'}
+                      </span>
+                    </div>
+                    {userProfile.totpEnabled ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowDisable2fa((v) => !v)}
+                        className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-xs font-semibold text-rose-600 dark:text-rose-400"
+                      >
+                        {showDisable2fa ? 'Cancel' : 'Disable 2FA'}
+                      </button>
+                    ) : (
+                      !totpSetup && (
+                        <button
+                          type="button"
+                          onClick={handleStart2fa}
+                          className="px-3.5 py-1.5 rounded-lg bg-[var(--cp-ink)] text-[var(--cp-bg)] text-xs font-semibold whitespace-nowrap"
+                        >
+                          Enable 2FA
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  {userProfile.totpEnabled && showDisable2fa && (
+                    <div className="rounded-lg border border-rose-300 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 p-3.5 space-y-2.5">
+                      <p className="text-xs text-rose-950 dark:text-rose-200">
+                        Confirm your current 6-digit authenticator code to disable 2FA:
                       </p>
                       <div className="flex gap-2">
                         <input
                           type="text"
                           inputMode="numeric"
                           maxLength={6}
-                          value={totpCode}
-                          onChange={(e) => setTotpCode(e.target.value)}
+                          value={disableTotpCode}
+                          onChange={(e) => setDisableTotpCode(e.target.value)}
                           placeholder="6-digit code"
-                          className="w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                          className="w-32 rounded-lg cp-surface px-3 py-1.5 text-xs font-mono text-[var(--cp-ink)]"
                         />
                         <button
                           type="button"
-                          onClick={handleVerify2fa}
-                          className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
+                          onClick={handleDisable2fa}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
                         >
-                          Verify
+                          Confirm Disable
                         </button>
                       </div>
                     </div>
-                  </div>
-                )}
+                  )}
+
+                  {totpSetup && (
+                    <div className="cp-well rounded-lg p-4 flex flex-col sm:flex-row gap-4 items-center">
+                      <div className="p-1.5 rounded bg-white border border-[var(--cp-border)] shrink-0">
+                        <QrCodeCanvas value={totpSetup.otpauthUri} size={110} alt="TOTP 2FA QR Code" />
+                      </div>
+                      <div className="flex-1 space-y-2.5 w-full">
+                        <p className="text-xs text-[var(--cp-ink-muted)]">
+                          Scan with Google Authenticator or 1Password, or enter secret:{' '}
+                          <code className="font-mono font-semibold text-[var(--cp-ink)]">
+                            {totpSetup.secret}
+                          </code>
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={totpCode}
+                            onChange={(e) => setTotpCode(e.target.value)}
+                            placeholder="6-digit code"
+                            className="w-32 rounded-lg cp-surface px-3 py-1.5 text-xs font-mono text-[var(--cp-ink)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleVerify2fa}
+                            className="px-3.5 py-1.5 rounded-lg bg-blue-700 dark:bg-blue-600 text-white text-xs font-semibold"
+                          >
+                            Verify
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
       {/* Contacts & Fingerprint QR Verification */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Contacts & Public-Key Fingerprint Verification
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Verify a contact’s QR fingerprint out-of-band before sending sensitive messages.
-            </p>
-          </div>
+      <div className="cp-surface rounded-xl p-6 sm:p-7 space-y-5">
+        <div className="pb-4 border-b border-[var(--cp-border)]">
+          <h2 className="font-display text-base font-semibold text-[var(--cp-ink)]">
+            Contacts &amp; Public-Key Fingerprint Verification
+          </h2>
+          <p className="text-xs text-[var(--cp-ink-muted)] mt-1">
+            Verify a contact’s QR fingerprint out-of-band before sending sensitive messages.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -711,7 +730,7 @@ export function VaultContactsPanel({
             value={contactLabel}
             onChange={(e) => setContactLabel(e.target.value)}
             placeholder="Contact name (e.g. Alice)"
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            className="rounded-lg cp-well px-3.5 py-2 text-xs text-[var(--cp-ink)]"
           />
           <input
             type="text"
@@ -719,7 +738,7 @@ export function VaultContactsPanel({
             value={contactHandle}
             onChange={(e) => setContactHandle(e.target.value)}
             placeholder="Handle or email"
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            className="rounded-lg cp-well px-3.5 py-2 text-xs text-[var(--cp-ink)]"
           />
           <input
             type="text"
@@ -727,12 +746,12 @@ export function VaultContactsPanel({
             value={contactSpki}
             onChange={(e) => setContactSpki(e.target.value)}
             placeholder="Paste Base64 SPKI public key..."
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+            className="rounded-lg cp-well px-3.5 py-2 text-xs font-mono text-[var(--cp-ink)]"
           />
           <button
             type="button"
             onClick={handleAddContact}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold whitespace-nowrap transition-colors duration-150"
           >
             <UserPlus className="h-3.5 w-3.5" />
             <span>Add Contact</span>
@@ -743,9 +762,9 @@ export function VaultContactsPanel({
           <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{contactErr}</p>
         )}
 
-        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+        <div className="divide-y divide-[var(--cp-border)]">
           {serverContacts.length === 0 && localContacts.length === 0 && (
-            <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            <p className="py-8 text-center text-xs text-[var(--cp-ink-muted)]">
               No saved contacts yet. Add a peer’s public key above or verify your own device key.
             </p>
           )}
@@ -757,29 +776,29 @@ export function VaultContactsPanel({
               <div key={keyId} className="py-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--cp-ink)]">
                       <span>{c.label}</span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      <span aria-hidden="true" className="text-[var(--cp-ink-subtle)]">
                         ·
                       </span>
-                      <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                      <span className="text-xs font-mono text-[var(--cp-ink-muted)]">
                         {c.handleOrEmail}
                       </span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      <span aria-hidden="true" className="text-[var(--cp-ink-subtle)]">
                         ·
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 text-xs font-semibold ${
                           c.verified
                             ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
+                            : 'text-amber-700 dark:text-amber-400'
                         }`}
                       >
                         {c.verified && <CheckCircle2 className="h-3.5 w-3.5" />}
                         {c.verified ? 'Fingerprint Verified' : 'Unverified'}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs font-mono text-slate-500 dark:text-slate-400">
+                    <p className="mt-1 text-xs font-mono text-[var(--cp-ink-muted)]">
                       {c.keyFingerprint}
                     </p>
                   </div>
@@ -788,7 +807,7 @@ export function VaultContactsPanel({
                     <button
                       type="button"
                       onClick={() => setExpandedQrId(expanded ? null : keyId)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cp-border)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)]"
                     >
                       <QrCode className="h-3.5 w-3.5" />
                       <span>{expanded ? 'Hide QR' : 'Compare QR'}</span>
@@ -796,7 +815,7 @@ export function VaultContactsPanel({
                     <button
                       type="button"
                       onClick={() => handleToggleVerifyServerContact(c.id, !c.verified)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cp-border)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)]"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
                       <span>{c.verified ? 'Unverify' : 'Mark Verified'}</span>
@@ -805,7 +824,7 @@ export function VaultContactsPanel({
                       type="button"
                       onClick={() => handleDeleteServerContact(c.id)}
                       aria-label={`Delete contact ${c.label}`}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600"
+                      className="p-1.5 rounded-lg border border-[var(--cp-border)] text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -814,12 +833,14 @@ export function VaultContactsPanel({
 
                 {expanded && (
                   <div className="pt-2 flex items-center gap-4">
-                    <QrCodeCanvas
-                      value={`cipherpix:ecdh-p256:${c.keyFingerprint}:${c.publicKeySpki}`}
-                      size={112}
-                      alt={`QR fingerprint for ${c.label}`}
-                    />
-                    <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md">
+                    <div className="p-1.5 rounded bg-white border border-[var(--cp-border)] shrink-0">
+                      <QrCodeCanvas
+                        value={`cipherpix:ecdh-p256:${c.keyFingerprint}:${c.publicKeySpki}`}
+                        size={108}
+                        alt={`QR fingerprint for ${c.label}`}
+                      />
+                    </div>
+                    <p className="text-xs text-[var(--cp-ink-muted)] max-w-md leading-relaxed">
                       Scan or compare this 256-bit SHA-256 fingerprint in person or over a trusted
                       call before clicking <strong>Mark Verified</strong>.
                     </p>
@@ -835,28 +856,28 @@ export function VaultContactsPanel({
               <div key={c.id} className="py-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--cp-ink)]">
                       <span>{c.label}</span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      <span aria-hidden="true" className="text-[var(--cp-ink-subtle)]">
                         ·
                       </span>
-                      <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                      <span className="text-xs font-mono text-[var(--cp-ink-muted)]">
                         {c.handleOrEmail} (Local)
                       </span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      <span aria-hidden="true" className="text-[var(--cp-ink-subtle)]">
                         ·
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 text-xs font-semibold ${
                           c.verified
                             ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
+                            : 'text-amber-700 dark:text-amber-400'
                         }`}
                       >
                         {c.verified ? 'Fingerprint Verified' : 'Unverified'}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs font-mono text-slate-500 dark:text-slate-400">
+                    <p className="mt-1 text-xs font-mono text-[var(--cp-ink-muted)]">
                       {c.keyFingerprint}
                     </p>
                   </div>
@@ -865,7 +886,7 @@ export function VaultContactsPanel({
                     <button
                       type="button"
                       onClick={() => setExpandedQrId(expanded ? null : c.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cp-border)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)]"
                     >
                       <QrCode className="h-3.5 w-3.5" />
                       <span>{expanded ? 'Hide QR' : 'Compare QR'}</span>
@@ -873,7 +894,7 @@ export function VaultContactsPanel({
                     <button
                       type="button"
                       onClick={() => handleToggleVerifyLocalContact(c.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cp-border)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>{c.verified ? 'Unverify' : 'Mark Verified'}</span>
@@ -882,7 +903,7 @@ export function VaultContactsPanel({
                       type="button"
                       onClick={() => handleDeleteLocalContact(c.id)}
                       aria-label={`Delete local contact ${c.label}`}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600"
+                      className="p-1.5 rounded-lg border border-[var(--cp-border)] text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -890,12 +911,14 @@ export function VaultContactsPanel({
                 </div>
                 {expanded && (
                   <div className="pt-2 flex items-center gap-4">
-                    <QrCodeCanvas
-                      value={`cipherpix:ecdh-p256:${c.keyFingerprint}:${c.publicKeySpki}`}
-                      size={112}
-                      alt={`QR fingerprint for ${c.label}`}
-                    />
-                    <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md">
+                    <div className="p-1.5 rounded bg-white border border-[var(--cp-border)] shrink-0">
+                      <QrCodeCanvas
+                        value={`cipherpix:ecdh-p256:${c.keyFingerprint}:${c.publicKeySpki}`}
+                        size={108}
+                        alt={`QR fingerprint for ${c.label}`}
+                      />
+                    </div>
+                    <p className="text-xs text-[var(--cp-ink-muted)] max-w-md leading-relaxed">
                       Stored locally on this device. Compare the QR code or SHA-256 fingerprint
                       out-of-band.
                     </p>
