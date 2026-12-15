@@ -19,7 +19,7 @@ import {
   wrapPrivateKeyWithPassword,
   type EncryptedPrivateKeyBackup,
 } from '../crypto/cipher';
-import { authFetch } from '../lib/firebase';
+import { authFetch, setTotpSessionToken } from '../lib/firebase';
 import {
   loadEncryptedVaultFromDevice,
   saveEncryptedVaultToDevice,
@@ -84,6 +84,8 @@ export function VaultContactsPanel({
   const [notifyToggle, setNotifyToggle] = useState(userProfile?.notifyOnReceive ?? true);
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [showDisable2fa, setShowDisable2fa] = useState(false);
+  const [disableTotpCode, setDisableTotpCode] = useState('');
   const [accountMsg, setAccountMsg] = useState<string | null>(null);
 
   // Contacts state
@@ -238,14 +240,23 @@ export function VaultContactsPanel({
   }
 
   async function handleVerify2fa() {
+    setAccountMsg(null);
     const res = await authFetch('/api/2fa/verify', {
       method: 'POST',
       body: JSON.stringify({ code: totpCode }),
     });
-    const data = (await res.json()) as { error?: string; totpEnabled?: boolean };
+    const data = (await res.json()) as {
+      error?: string;
+      totpEnabled?: boolean;
+      totpSessionToken?: string;
+    };
     if (res.ok && data.totpEnabled) {
+      if (data.totpSessionToken) {
+        setTotpSessionToken(data.totpSessionToken);
+      }
       setTotpSetup(null);
       setTotpCode('');
+      setAccountMsg('Two-factor authentication enabled.');
       onRefreshServerData();
     } else {
       setAccountMsg(data.error || 'Invalid 6-digit code.');
@@ -253,9 +264,24 @@ export function VaultContactsPanel({
   }
 
   async function handleDisable2fa() {
-    const res = await authFetch('/api/2fa/disable', { method: 'POST' });
-    if (res.ok) {
+    setAccountMsg(null);
+    if (!/^\d{6}$/.test(disableTotpCode.trim())) {
+      setAccountMsg('Enter your current 6-digit authenticator code to disable 2FA.');
+      return;
+    }
+    const res = await authFetch('/api/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify({ code: disableTotpCode.trim() }),
+    });
+    const data = (await res.json()) as { error?: string; totpEnabled?: boolean };
+    if (res.ok && data.totpEnabled === false) {
+      setTotpSessionToken(null);
+      setShowDisable2fa(false);
+      setDisableTotpCode('');
+      setAccountMsg('Two-factor authentication disabled.');
       onRefreshServerData();
+    } else {
+      setAccountMsg(data.error || 'Could not disable 2FA.');
     }
   }
 
@@ -586,10 +612,10 @@ export function VaultContactsPanel({
                   {userProfile.totpEnabled ? (
                     <button
                       type="button"
-                      onClick={handleDisable2fa}
+                      onClick={() => setShowDisable2fa((v) => !v)}
                       className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-600 dark:text-rose-400"
                     >
-                      Disable 2FA
+                      {showDisable2fa ? 'Cancel' : 'Disable 2FA'}
                     </button>
                   ) : (
                     !totpSetup && (
@@ -603,6 +629,32 @@ export function VaultContactsPanel({
                     )
                   )}
                 </div>
+
+                {userProfile.totpEnabled && showDisable2fa && (
+                  <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 p-3 space-y-2">
+                    <p className="text-xs text-rose-900 dark:text-rose-200">
+                      Confirm your current 6-digit authenticator code to disable 2FA:
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={disableTotpCode}
+                        onChange={(e) => setDisableTotpCode(e.target.value)}
+                        placeholder="6-digit code"
+                        className="w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleDisable2fa}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                      >
+                        Confirm Disable
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {totpSetup && (
                   <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 flex flex-col sm:flex-row gap-4 items-center">

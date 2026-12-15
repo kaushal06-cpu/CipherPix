@@ -30,17 +30,17 @@ export function HowItWorksPanel() {
           {
             step: '01. Browser Encryption',
             detail:
-              'Web Crypto API derives a 256-bit key (PBKDF2-SHA256 at 600,000 iterations or ECDH P-256 + HKDF) and encrypts your message + attachment with AES-256-GCM and a fresh 12-byte IV.',
+              'Web Crypto API derives a 256-bit key (PBKDF2-SHA256 at 600,000 iterations or ECDH P-256 + HKDF) and encrypts your message + attachment with AES-256-GCM, a fresh 12-byte IV, and the packet header bound as AAD.',
           },
           {
             step: '02. Binary Packet',
             detail:
-              'Ciphertext, 16-byte AES-GCM authentication tag (cryptographic integrity), salt/ephemeral key, and 4-byte CRC32 (fast corruption check) are packed into a CPIX header.',
+              'Ciphertext, 16-byte AES-GCM authentication tag (cryptographic integrity over payload + header AAD), salt/ephemeral key, and 4-byte CRC32 (fast corruption check) are packed into a CPIX header.',
           },
           {
             step: '03. Lossless Pixel Packing',
             detail:
-              'OffscreenCanvas encodes 3 bytes per RGB pixel into a lossless PNG (or embeds into 1–2 LSB bits of your cover photo) with opaque alpha=255.',
+              'OffscreenCanvas whitens the container with a 16-byte random nonce + ChaCha20 keystream and encodes 3 bytes per RGB pixel into a lossless PNG (or 1–2 LSB bits of your cover photo) with opaque alpha=255.',
           },
           {
             step: '04. Zero-Knowledge Delivery',

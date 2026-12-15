@@ -86,6 +86,101 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
   res.status(403).json({ error: 'CSRF protection: missing or invalid CSRF token' });
 }
 
+export function getClientIp(req: Pick<Request, 'ip' | 'socket'>): string {
+  // Rely on Express req.ip (configured via app.set('trust proxy', 1))
+  // rather than raw X-Forwarded-For[0] which clients can forge.
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+export function issueTotpSessionToken(uid: string, secretVersion: string): string {
+  const issuedAt = Math.floor(Date.now() / 1000).toString(36);
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${uid}.${secretVersion}.${issuedAt}.${nonce}`;
+  const sig = crypto
+    .createHmac('sha256', getCsrfSecret())
+    .update(`2fa:${payload}`)
+    .digest('hex');
+  return `${payload}.${sig}`;
+}
+
+export function verifyTotpSessionToken(
+  token: string,
+  expectedUid: string,
+  expectedSecretVersion: string,
+  ttlSeconds = 12 * 3600,
+): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 5) return false;
+  const [uid, secretVersion, issuedAtStr, nonce, sig] = parts;
+  if (!uid || !secretVersion || !issuedAtStr || !nonce || !sig) return false;
+  if (uid !== expectedUid || secretVersion !== expectedSecretVersion) return false;
+
+  const issuedAt = parseInt(issuedAtStr, 36);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(issuedAt) || nowSec - issuedAt > ttlSeconds || issuedAt > nowSec + 60) {
+    return false;
+  }
+
+  const expected = crypto
+    .createHmac('sha256', getCsrfSecret())
+    .update(`2fa:${uid}.${secretVersion}.${issuedAtStr}.${nonce}`)
+    .digest('hex');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+export function issueAttemptNonce(
+  dropId: string,
+  userId: number,
+  attemptsUsed: number,
+): string {
+  const issuedAt = Math.floor(Date.now() / 1000).toString(36);
+  const payload = `${dropId}.${userId}.${attemptsUsed}.${issuedAt}`;
+  const sig = crypto
+    .createHmac('sha256', getCsrfSecret())
+    .update(`attempt:${payload}`)
+    .digest('hex');
+  return `${payload}.${sig}`;
+}
+
+export function verifyAttemptNonce(
+  token: string,
+  expectedDropId: string,
+  expectedUserId: number,
+  ttlSeconds = 900,
+): { valid: true; attemptsUsed: number } | { valid: false } {
+  const parts = token.split('.');
+  if (parts.length !== 5) return { valid: false };
+  const [dropId, userIdStr, attemptsStr, issuedAtStr, sig] = parts;
+  if (dropId !== expectedDropId || Number(userIdStr) !== expectedUserId) {
+    return { valid: false };
+  }
+  const attemptsUsed = Number(attemptsStr);
+  const issuedAt = parseInt(issuedAtStr, 36);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !Number.isInteger(attemptsUsed) ||
+    attemptsUsed < 0 ||
+    !Number.isFinite(issuedAt) ||
+    nowSec - issuedAt > ttlSeconds ||
+    issuedAt > nowSec + 60
+  ) {
+    return { valid: false };
+  }
+  const expected = crypto
+    .createHmac('sha256', getCsrfSecret())
+    .update(`attempt:${dropId}.${userIdStr}.${attemptsStr}.${issuedAtStr}`)
+    .digest('hex');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { valid: false };
+  }
+  return { valid: true, attemptsUsed };
+}
+
 let redisClient: Redis | null = null;
 
 function getRedisClient(): Redis | null {
@@ -165,23 +260,32 @@ async function consumePostgresWindow(
   return { count: row.count, ttlMs };
 }
 
+export type RateLimitStoreFn = (
+  key: string,
+  windowMs: number,
+) => Promise<{ count: number; ttlMs: number }>;
+
 export function createRateLimiter(options: {
   bucketName: string;
   windowMs: number;
   maxRequests: number;
+  store?: RateLimitStoreFn;
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const ip =
-      req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
-      req.ip ||
-      'unknown';
+    const ip = getClientIp(req);
     const key = `${options.bucketName}:${ip}`;
 
     try {
-      const redis = getRedisClient();
-      const { count, ttlMs } = redis
-        ? await consumeRedisWindow(redis, key, options.windowMs)
-        : await consumePostgresWindow(key, options.windowMs);
+      let count: number;
+      let ttlMs: number;
+      if (options.store) {
+        ({ count, ttlMs } = await options.store(key, options.windowMs));
+      } else {
+        const redis = getRedisClient();
+        ({ count, ttlMs } = redis
+          ? await consumeRedisWindow(redis, key, options.windowMs)
+          : await consumePostgresWindow(key, options.windowMs));
+      }
 
       const remaining = Math.max(0, options.maxRequests - count);
       res.setHeader('X-RateLimit-Limit', String(options.maxRequests));

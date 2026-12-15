@@ -53,6 +53,7 @@ interface DropMetadata {
   maxAttempts: number;
   attemptsUsed: number;
   expiresAt: string;
+  attemptNonce?: string;
 }
 
 export function DecryptStudio({
@@ -168,7 +169,7 @@ export function DecryptStudio({
       .then(async (res) => {
         const data = (await res.json()) as {
           error?: string;
-          drop?: DropMetadata & { encryptedImageBase64: string };
+          drop?: DropMetadata & { encryptedImageBase64: string; attemptNonce?: string };
         };
         if (cancelled) return;
         if (!res.ok || !data.drop) {
@@ -185,6 +186,7 @@ export function DecryptStudio({
           maxAttempts: data.drop.maxAttempts,
           attemptsUsed: data.drop.attemptsUsed,
           expiresAt: data.drop.expiresAt,
+          attemptNonce: data.drop.attemptNonce,
         });
         const pngBlob = base64ToPngBlob(data.drop.encryptedImageBase64);
         await inspectImageBlob(pngBlob);
@@ -274,10 +276,10 @@ export function DecryptStudio({
       setPassphrase('');
       setVaultPassword('');
 
-      if (dropMeta) {
+      if (dropMeta && result.receiptToken) {
         const res = await csrfFetch(`/api/drops/${encodeURIComponent(dropMeta.id)}/attempt`, {
           method: 'POST',
-          body: JSON.stringify({ success: true }),
+          body: JSON.stringify({ receiptToken: result.receiptToken }),
         });
         if (res.ok) {
           const updated = (await res.json()) as {
@@ -305,16 +307,17 @@ export function DecryptStudio({
             : 'Decryption failed.';
       setDecryptError(msg);
 
-      if (dropMeta) {
+      if (dropMeta?.attemptNonce) {
         const res = await csrfFetch(`/api/drops/${encodeURIComponent(dropMeta.id)}/attempt`, {
           method: 'POST',
-          body: JSON.stringify({ success: false }),
+          body: JSON.stringify({ attemptNonce: dropMeta.attemptNonce }),
         });
         if (res.ok) {
           const updated = (await res.json()) as {
             status: string;
             attemptsUsed: number;
             maxAttempts: number;
+            attemptNonce?: string;
           };
           setDropMeta((prev) =>
             prev
@@ -322,6 +325,7 @@ export function DecryptStudio({
                   ...prev,
                   attemptsUsed: updated.attemptsUsed,
                   maxAttempts: updated.maxAttempts,
+                  attemptNonce: updated.attemptNonce,
                 }
               : null,
           );

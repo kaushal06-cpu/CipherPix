@@ -245,7 +245,7 @@ export async function verifyContact(ownerUserId: number, contactId: number, veri
         event: 'contact_verified',
       });
     }
-    return rows[0] ?? null;
+    return (rows[0] as (typeof rows)[number] | undefined) ?? null;
   } catch (error) {
     console.error('Verify contact failed:', error);
     throw new Error('Failed to verify contact.', { cause: error });
@@ -258,7 +258,7 @@ export async function deleteContact(ownerUserId: number, contactId: number) {
       .delete(contacts)
       .where(and(eq(contacts.id, contactId), eq(contacts.ownerUserId, ownerUserId)))
       .returning();
-    return deleted[0] ?? null;
+    return (deleted[0] as (typeof deleted)[number] | undefined) ?? null;
   } catch (error) {
     console.error('Delete contact failed:', error);
     throw new Error('Failed to delete contact.', { cause: error });
@@ -308,6 +308,7 @@ export async function createDrop(params: {
   disguised: boolean;
   hasAttachment: boolean;
   encryptedImageBase64: string;
+  receiptSha256?: string | null;
   burnAfterReading: boolean;
   maxAttempts: number;
   expiresInHours: number;
@@ -331,6 +332,7 @@ export async function createDrop(params: {
         imageStorageKey,
         encryptedImageBase64: params.encryptedImageBase64,
         imageSha256,
+        receiptSha256: params.receiptSha256 ?? null,
         byteSize: rawBuf.byteLength,
         burnAfterReading: params.burnAfterReading,
         maxAttempts: Math.max(1, Math.min(20, params.maxAttempts)),
@@ -451,35 +453,82 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
   }
 }
 
-export async function recordDropAttempt(
-  dropId: string,
-  success: boolean,
-  requesterUserId?: number,
-) {
+export async function recordDropAttempt(params: {
+  dropId: string;
+  receiptToken?: string;
+  expectedAttemptsUsed?: number;
+  requesterUserId?: number;
+}): Promise<
+  | { status: 'ok'; row: typeof drops.$inferSelect }
+  | { status: 'forbidden' | 'invalid_proof' | 'not_found' }
+> {
   try {
     const now = new Date();
-    const ownershipCond =
-      requesterUserId !== undefined
-        ? or(isNull(drops.recipientUserId), eq(drops.recipientUserId, requesterUserId))
-        : isNull(drops.recipientUserId);
+    const { dropId, receiptToken, expectedAttemptsUsed, requesterUserId } = params;
 
-    // Atomic single-statement update prevents concurrent burn-after-reading / max-attempts races
+    // 1. Cryptographic proof-of-decryption path (server never trusts a client 'success' boolean)
+    if (typeof receiptToken === 'string' && receiptToken.trim().length > 0) {
+      const providedSha256 = crypto
+        .createHash('sha256')
+        .update(receiptToken.trim(), 'utf8')
+        .digest('hex');
+
+      const ownershipCond =
+        requesterUserId !== undefined
+          ? or(isNull(drops.recipientUserId), eq(drops.recipientUserId, requesterUserId))
+          : isNull(drops.recipientUserId);
+
+      const updated = await db
+        .update(drops)
+        .set({
+          attemptsUsed: sql`${drops.attemptsUsed} + 1`,
+          status: sql`CASE WHEN ${drops.burnAfterReading} THEN 'burned' ELSE 'decrypted' END`,
+          decryptedAt: now,
+          encryptedImageBase64: sql`CASE WHEN ${drops.burnAfterReading} THEN '' ELSE ${drops.encryptedImageBase64} END`,
+        })
+        .where(
+          and(
+            eq(drops.id, dropId),
+            ownershipCond,
+            eq(drops.receiptSha256, providedSha256),
+            ne(drops.status, 'burned'),
+            gt(drops.expiresAt, now),
+            lt(drops.attemptsUsed, drops.maxAttempts),
+          ),
+        )
+        .returning();
+
+      const row = updated[0];
+      if (!row) {
+        return { status: 'invalid_proof' };
+      }
+
+      await db.insert(auditLogs).values({
+        userId: requesterUserId ?? null,
+        dropId,
+        event: row.status === 'burned' ? 'drop_burned' : 'drop_decrypted',
+      });
+
+      return { status: 'ok', row };
+    }
+
+    // 2. Failed attempt path: NEVER allowed for anonymous/link-mode drops
+    if (requesterUserId === undefined || expectedAttemptsUsed === undefined) {
+      return { status: 'forbidden' };
+    }
+
     const updated = await db
       .update(drops)
       .set({
         attemptsUsed: sql`${drops.attemptsUsed} + 1`,
-        status: success
-          ? sql`CASE WHEN ${drops.burnAfterReading} THEN 'burned' ELSE 'decrypted' END`
-          : sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN 'burned' ELSE ${drops.status} END`,
-        decryptedAt: success ? now : drops.decryptedAt,
-        encryptedImageBase64: success
-          ? sql`CASE WHEN ${drops.burnAfterReading} THEN '' ELSE ${drops.encryptedImageBase64} END`
-          : sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN '' ELSE ${drops.encryptedImageBase64} END`,
+        status: sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN 'burned' ELSE ${drops.status} END`,
+        encryptedImageBase64: sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN '' ELSE ${drops.encryptedImageBase64} END`,
       })
       .where(
         and(
           eq(drops.id, dropId),
-          ownershipCond,
+          eq(drops.recipientUserId, requesterUserId),
+          eq(drops.attemptsUsed, expectedAttemptsUsed),
           ne(drops.status, 'burned'),
           gt(drops.expiresAt, now),
           lt(drops.attemptsUsed, drops.maxAttempts),
@@ -488,20 +537,17 @@ export async function recordDropAttempt(
       .returning();
 
     const row = updated[0];
-    if (!row) return null;
+    if (!row) {
+      return { status: 'not_found' };
+    }
 
     await db.insert(auditLogs).values({
-      userId: requesterUserId ?? null,
+      userId: requesterUserId,
       dropId,
-      event:
-        row.status === 'burned'
-          ? 'drop_burned'
-          : success
-            ? 'drop_decrypted'
-            : 'drop_decrypt_failed_attempt',
+      event: row.status === 'burned' ? 'drop_burned' : 'drop_decrypt_failed_attempt',
     });
 
-    return row;
+    return { status: 'ok', row };
   } catch (error) {
     console.error('Record drop attempt failed:', error);
     throw new Error('Failed to update drop status.', { cause: error });
@@ -530,7 +576,7 @@ export async function deleteDropById(dropId: string, requesterUserId: number) {
         event: 'drop_deleted',
       });
     }
-    return deleted[0] ?? null;
+    return (deleted[0] as (typeof deleted)[number] | undefined) ?? null;
   } catch (error) {
     console.error('Delete drop failed:', error);
     throw new Error('Failed to delete encrypted image.', { cause: error });

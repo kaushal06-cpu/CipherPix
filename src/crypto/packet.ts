@@ -23,12 +23,36 @@ export interface ParsedPacket {
 export interface DecryptedEnvelope {
   message: string;
   createdAt: number;
+  receiptToken?: string;
   attachment?: {
     name: string;
     mimeType: string;
     size: number;
     data: Uint8Array;
   };
+}
+
+export function buildPacketAad(params: {
+  version?: number;
+  mode: EncryptionMode;
+  flags?: number;
+  salt: Uint8Array;
+  iv: Uint8Array;
+}): Uint8Array {
+  const version = params.version ?? PACKET_VERSION;
+  const flags = params.flags ?? 0;
+  const aad = new Uint8Array(4 + 1 + 1 + 1 + 1 + params.salt.length + params.iv.length);
+  let offset = 0;
+  aad.set(MAGIC_BYTES, offset);
+  offset += 4;
+  aad[offset++] = version;
+  aad[offset++] = params.mode;
+  aad[offset++] = flags;
+  aad[offset++] = params.salt.length;
+  aad.set(params.salt, offset);
+  offset += params.salt.length;
+  aad.set(params.iv, offset);
+  return aad;
 }
 
 export class ImageCorruptedError extends Error {
@@ -88,22 +112,21 @@ export function packPacket(params: {
     throw new Error('Salt/ephemeral key length exceeds 255 bytes.');
   }
 
-  const headerLen = 4 + 1 + 1 + 1 + 1 + salt.length + IV_LENGTH + 4;
+  const headerPrefix = buildPacketAad({
+    version: PACKET_VERSION,
+    mode,
+    flags,
+    salt,
+    iv,
+  });
+  const headerLen = headerPrefix.length + 4;
   const bodyLen = headerLen + ciphertext.length + AUTH_TAG_LENGTH;
   const out = new Uint8Array(bodyLen + CHECKSUM_LENGTH);
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
 
   let offset = 0;
-  out.set(MAGIC_BYTES, offset);
-  offset += 4;
-  out[offset++] = PACKET_VERSION;
-  out[offset++] = mode;
-  out[offset++] = flags;
-  out[offset++] = salt.length;
-  out.set(salt, offset);
-  offset += salt.length;
-  out.set(iv, offset);
-  offset += IV_LENGTH;
+  out.set(headerPrefix, offset);
+  offset += headerPrefix.length;
   view.setUint32(offset, ciphertext.length, false);
   offset += 4;
   out.set(ciphertext, offset);
@@ -183,6 +206,7 @@ export function encodeEnvelope(envelope: DecryptedEnvelope): Uint8Array {
   const meta = {
     message: envelope.message,
     createdAt: envelope.createdAt,
+    ...(envelope.receiptToken ? { receiptToken: envelope.receiptToken } : {}),
     attachment: envelope.attachment
       ? {
           name: envelope.attachment.name,
@@ -217,12 +241,14 @@ export function decodeEnvelope(bytes: Uint8Array): DecryptedEnvelope {
   const meta = JSON.parse(metaJson) as {
     message: string;
     createdAt: number;
+    receiptToken?: string;
     attachment?: { name: string; mimeType: string; size: number };
   };
   const attBytes = bytes.slice(4 + metaLen);
   return {
     message: meta.message,
     createdAt: meta.createdAt,
+    ...(typeof meta.receiptToken === 'string' ? { receiptToken: meta.receiptToken } : {}),
     attachment: meta.attachment
       ? {
           name: meta.attachment.name,

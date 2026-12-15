@@ -24,6 +24,7 @@ import {
   encryptForLinkFragment,
   encryptForReceiver,
   encryptWithPassphrase,
+  generateReceiptProof,
 } from '../crypto/cipher';
 import {
   blobToBase64,
@@ -46,6 +47,7 @@ export interface GeneratedPngResult {
   burnAfterReading: boolean;
   expiresInHours: number;
   maxAttempts: number;
+  receiptSha256: string;
   linkKeyFragment?: string;
   recipientHandle?: string;
 }
@@ -336,9 +338,11 @@ export function ComposeWizard({
 
     setEncrypting(true);
     try {
+      const receiptProof = await generateReceiptProof();
       const envelope = {
         message,
         createdAt: Date.now(),
+        receiptToken: receiptProof.receiptToken,
         attachment: attachment ?? undefined,
       };
 
@@ -378,6 +382,7 @@ export function ComposeWizard({
         burnAfterReading,
         expiresInHours,
         maxAttempts,
+        receiptSha256: receiptProof.receiptSha256,
         linkKeyFragment,
         recipientHandle: recipientLabel || recipientQuery || undefined,
       };
@@ -419,6 +424,7 @@ export function ComposeWizard({
           disguised: result.carrier !== 'noise',
           hasAttachment: result.hasAttachment,
           encryptedImageBase64: b64,
+          receiptSha256: result.receiptSha256,
           burnAfterReading: result.burnAfterReading,
           maxAttempts: result.maxAttempts,
           expiresInHours: result.expiresInHours,
@@ -457,6 +463,7 @@ export function ComposeWizard({
           disguised: result.carrier !== 'noise',
           hasAttachment: result.hasAttachment,
           encryptedImageBase64: b64,
+          receiptSha256: result.receiptSha256,
           burnAfterReading: result.burnAfterReading,
           maxAttempts: result.maxAttempts,
           expiresInHours: result.expiresInHours,

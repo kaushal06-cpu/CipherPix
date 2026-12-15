@@ -18,20 +18,20 @@ CipherPix lets a user write a message (and optional file attachment), encrypt it
 ## Key Capabilities & Cryptography
 
 - **Zero-Knowledge Browser Cryptography**: All encryption, key derivation, and decryption run client-side using the browser's `window.crypto.subtle` Web Crypto API. The server never sees plaintext messages, passphrases, link `#k` keys, or unencrypted private keys.
-- **Authenticated Encryption**: `AES-256-GCM` with a fresh 12-byte random IV per message and a 128-bit authentication tag.
+- **Authenticated Encryption + Header Binding**: `AES-256-GCM` with a fresh 12-byte random IV per message, a 128-bit authentication tag, and the full packet header (`magic | version | mode | flags | saltLen | salt | iv`) bound as **Additional Authenticated Data (AAD)**.
 - **Three Encryption Modes**:
   1. **Receiver-Key Mode (ECDH P-256 + HKDF-SHA256)**: Each account generates an ECDH P-256 keypair in the browser; the private key stays local (wrapped with the user's vault password via PBKDF2-SHA256 and exportable as a JSON backup) while only the DER SPKI public key and SHA-256 fingerprint are published.
   2. **Passphrase Mode**: `PBKDF2-HMAC-SHA256` at **600,000 iterations** with a 128-bit random salt per message; no recipient account required.
   3. **One-Time Secure Link (`#fragment`)**: High-entropy symmetric key placed strictly in `#k=...` so HTTP requests and server logs never observe it.
 - **Lossless Container Encoding (`Canvas` / `OffscreenCanvas`)**:
-  - **RGB Noise PNG**: Packs 3 bytes per RGB pixel (`alpha = 255`) into a deterministic lossless PNG.
-  - **Cover Photo Disguise (LSB Steganography)**: Embeds into 1 or 2 least-significant bits per RGB channel with a live capacity meter and overflow guard.
-- **Lifecycle Controls**: Optional **Burn After Reading** (atomic ciphertext erasure upon decryption), configurable expiry (`1 hr`, `24 hr`, `7 days`), and `maxAttempts` enforcement.
-- **Identity, Contacts & 2FA**: Firebase Auth sign-in with email verification badge, contacts book with QR code SHA-256 fingerprint verification, optional TOTP 2FA (AES-256-GCM encrypted using a persistent `TOTP_ENCRYPTION_KEY`), and metadata-only audit/notification logs.
+  - **RGB Noise PNG**: Whitens the framed packet using a per-image 16-byte random carrier nonce + ChaCha20 keystream so no `"CPIX"` magic bytes or deterministic headers are visible in leading RGB pixels, then packs 3 bytes per pixel (`alpha = 255`).
+  - **Cover Photo Disguise (LSB Steganography)**: Whitens and embeds into 1 or 2 least-significant bits per RGB channel with a live capacity meter and overflow guard.
+- **Lifecycle Controls**: Optional **Burn After Reading** verified by a zero-knowledge `receiptToken` commitment (`receiptSha256`) stored inside the AES-GCM envelope (preventing anonymous link-burn DoS), configurable expiry (`1 hr`, `24 hr`, `7 days`), and `maxAttempts` enforcement.
+- **Identity, Contacts & Enforced 2FA**: Firebase Auth sign-in with email verification badge, contacts book with QR code SHA-256 fingerprint verification, optional TOTP 2FA (AES-256-GCM encrypted using `TOTP_ENCRYPTION_KEY`, enforced via signed `X-2FA-Token` challenges across protected account routes, and requiring a live 6-digit TOTP code to disable), and metadata-only audit/notification logs.
 
 ### Important Cryptographic & Steganography Distinctions
 
-1. **Checksum vs. Cryptographic Authentication**: The trailing 4-byte `CRC32` checksum in the `CPIX` packet is strictly a fast error-detection check for accidental bit corruption or social-app JPEG/WebP recompression — **it is not a cryptographic integrity guarantee**. Cryptographic authenticity, tamper detection, and wrong-key rejection are enforced by the **16-byte AES-256-GCM authentication tag**.
+1. **Checksum vs. Cryptographic Authentication**: The trailing 4-byte `CRC32` checksum in the `CPIX` packet is strictly a fast error-detection check for accidental bit corruption or social-app JPEG/WebP recompression — **it is not a cryptographic integrity guarantee**. Cryptographic authenticity, tamper detection (covering both payload and AAD-bound packet headers), and wrong-key rejection are enforced by the **16-byte AES-256-GCM authentication tag**.
 2. **LSB Steganography vs. Statistical Steganalysis**: Embedding ciphertext in the least-significant bits of a cover photo conceals payload noise visually, **but LSB embedding is not automatically resistant to statistical steganalysis** (such as chi-square, RS, or pixel-entropy tests). Treat the PNG purely as a transport container whose security relies on `AES-256-GCM`.
 3. **Messaging App Recompression**: Platforms such as WhatsApp, Instagram, and standard SMS/MMS recompress photos and strip hidden pixel data. Always send CipherPix PNGs as a **File / Document** or via a **CipherPix `#fragment` link**.
 
@@ -43,15 +43,15 @@ CipherPix lets a user write a message (and optional file attachment), encrypt it
 flowchart LR
   subgraph Browser["Browser (Zero-Knowledge Trust Boundary)"]
     UI["React + Tailwind Wizard / Decrypt Studio"]
-    Crypto["Web Crypto API\nECDH P-256 · HKDF · PBKDF2 (600k) · AES-256-GCM"]
-    Canvas["OffscreenCanvas\nRGB Noise / 1-2 Bit LSB PNG"]
+    Crypto["Web Crypto API\nECDH P-256 · HKDF · PBKDF2 (600k) · AES-256-GCM (+ Header AAD)"]
+    Canvas["OffscreenCanvas\nChaCha20-Whitened RGB Noise / 1-2 Bit LSB PNG"]
     Vault["Local Device Vault\nPassword-Wrapped Private Key"]
     UI --> Crypto --> Canvas
     Vault --> Crypto
   end
 
-  subgraph Backend["Node.js + Express API (server.ts)"]
-    Sec["Security Middleware\nCSP · CSRF (HMAC) · Rate Limiter"]
+  subgraph Backend["Node.js + Express API (server.ts / src/serverApp.ts)"]
+    Sec["Security Middleware\nCSP · CSRF (HMAC) · req.ip Rate Limiter · 2FA Token Gate"]
     Auth["Firebase Admin ID Token Auth"]
     KeyVer["SPKI P-256 & PNG Header Verifier"]
     TOTP["AES-GCM TOTP 2FA Engine"]
@@ -66,7 +66,7 @@ flowchart LR
     Hook["Zero-Content Webhook / S3"]
   end
 
-  Canvas -- "Lossless PNG Base64\n(NO plaintext, NO #k fragment)" --> Sec
+  Canvas -- "Lossless PNG + receiptSha256\n(NO plaintext, NO #k fragment)" --> Sec
   Sec --> PG
   Sec --> Redis
   Auth --> FB
@@ -77,12 +77,12 @@ flowchart LR
 
 | Field | Size | Purpose |
 |---|---|---|
-| Magic | `4 B` | `"CPIX"` format signature |
-| Version | `1 B` | Protocol version (`0x01`) |
-| Mode & Flags | `2 B` | Mode (`receiver_key` / `passphrase` / `link_fragment`) + attachment hint |
-| Salt / Ephemeral Key | `0–65 B` | 16 B PBKDF2 salt or 65 B uncompressed sender ECDH P-256 point |
-| Random IV | `12 B` | Unique AES-256-GCM nonce |
-| Ciphertext | Variable | Encrypted JSON envelope (`message`, `createdAt`, optional attachment bytes) |
+| Magic | `4 B` | `"CPIX"` format signature (covered by AAD; whitened inside noise PNG pixels) |
+| Version | `1 B` | Protocol version (`0x01`, covered by AES-GCM AAD) |
+| Mode & Flags | `2 B` | Mode (`receiver_key` / `passphrase` / `link_fragment`) + flags (covered by AES-GCM AAD) |
+| Salt / Ephemeral Key | `0–65 B` | 16 B PBKDF2 salt or 65 B uncompressed sender ECDH P-256 point (covered by AES-GCM AAD) |
+| Random IV | `12 B` | Unique AES-256-GCM nonce (covered by AES-GCM AAD) |
+| Ciphertext | Variable | Encrypted JSON envelope (`message`, `createdAt`, `receiptToken`, optional attachment bytes) |
 | Auth Tag | `16 B` | AES-GCM cryptographic authentication tag |
 | Checksum | `4 B` | CRC32 over header + ciphertext + tag (accidental corruption detection) |
 
@@ -91,14 +91,20 @@ flowchart LR
 ## Local Installation & Setup
 
 ### Prerequisites
-- Node.js `>= 20`
+- Node.js `>= 20` (tested on Node `22`) or `bun`
 - PostgreSQL `>= 15` (Cloud SQL or local Postgres)
 - Redis `>= 6` (recommended for multi-instance shared rate limiting; single-region Postgres fallback is supported for single-node previews)
 - A Firebase project configured in `firebase-applet-config.json` (used for Firebase Authentication)
 
 ### 1. Install Dependencies
+This repository includes `.npmrc` (`legacy-peer-deps=true`) so `vite@8`'s optional `esbuild` peer range resolves cleanly alongside `drizzle-kit`:
+
 ```bash
 npm install
+# or explicitly:
+npm install --legacy-peer-deps
+# or with Bun:
+bun install
 ```
 
 ### 2. Configure Environment Variables
@@ -117,7 +123,7 @@ openssl rand -hex 32   # Use for TOTP_ENCRYPTION_KEY
 
 Required variables in production (`NODE_ENV=production`):
 - `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — PostgreSQL connection settings
-- `CSRF_SECRET` — Persistent HMAC key for CSRF tokens across restarts and instances
+- `CSRF_SECRET` — Persistent HMAC key for CSRF, 2FA session, and drop-attempt tokens across restarts and instances
 - `TOTP_ENCRYPTION_KEY` — Persistent AES-256-GCM key for stored 2FA TOTP secrets
 - `REDIS_URL` — Redis connection string (`redis://...` or `rediss://...`) for shared atomic rate limiting (or explicitly set `ALLOW_POSTGRES_RATE_LIMIT=true` if intentionally using PostgreSQL `rate_limits` in a single-region setup)
 
@@ -136,15 +142,21 @@ The server starts Express + Vite middleware on `http://localhost:3000`.
 
 ---
 
-## Testing, Type Checking & Security Audit
+## Testing, CI, Type Checking & Security Audit
 
-Run the full unit test suite covering end-to-end encryption, wrong-key rejection, LSB steganography, social-compression corruption detection, persistent secret config, CSRF middleware, TOTP persistence, SPKI fingerprint spoofing checks, PNG magic-byte verification, and SSRF guards:
+Run the full unit, cryptography, security, and HTTP API integration test suites (21 specs covering Web Crypto AAD binding, pixel whitening, wrong-key rejection, LSB steganography, spoof-resistant `req.ip` rate limiting, zero-knowledge `receiptToken` drop consumption, and enforced 2FA flows):
 
 ```bash
 npm test
 ```
 
-Run static TypeScript checks and production bundle verification:
+Run the Playwright browser UI smoke test against a running server (`http://127.0.0.1:3000`):
+
+```bash
+npm run test:ui
+```
+
+Run static TypeScript checks and production bundle verification (also automated on every push/PR in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 ```bash
 npm run lint
@@ -152,6 +164,8 @@ npm run build
 ```
 
 See [`walkthrough.md`](walkthrough.md) for the complete security audit summary, resolved issues, verified safeguards, and step-by-step PoC verification traces.
+
+Licensed under the [Apache License 2.0](LICENSE).
 
 ---
 

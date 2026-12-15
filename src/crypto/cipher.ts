@@ -4,6 +4,8 @@ import {
   DecryptionFailedError,
   EncryptionMode,
   IV_LENGTH,
+  PACKET_VERSION,
+  buildPacketAad,
   decodeEnvelope,
   encodeEnvelope,
   packPacket,
@@ -24,6 +26,20 @@ export function randomBytes(length: number): Uint8Array {
   const buf = new Uint8Array(length);
   getCrypto().getRandomValues(buf);
   return buf;
+}
+
+export async function generateReceiptProof(): Promise<{
+  receiptToken: string;
+  receiptSha256: string;
+}> {
+  const raw = randomBytes(32);
+  const receiptToken = toBase64Url(raw);
+  const tokenBytes = new TextEncoder().encode(receiptToken);
+  const digest = await getCrypto().subtle.digest('SHA-256', toArrayBuffer(tokenBytes));
+  const receiptSha256 = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return { receiptToken, receiptSha256 };
 }
 
 export function toBase64(bytes: Uint8Array): string {
@@ -238,6 +254,14 @@ export async function encryptWithPassphrase(
   const subtle = getCrypto().subtle;
   const salt = randomBytes(16);
   const iv = randomBytes(IV_LENGTH);
+  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
+  const aad = buildPacketAad({
+    version: PACKET_VERSION,
+    mode: EncryptionMode.Passphrase,
+    flags,
+    salt,
+    iv,
+  });
   const key = await deriveAesKeyFromPassphrase(
     passphrase,
     salt,
@@ -246,12 +270,16 @@ export async function encryptWithPassphrase(
   );
   const plaintext = encodeEnvelope(envelope);
   const combined = await subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv), tagLength: 128 },
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(iv),
+      additionalData: toArrayBuffer(aad),
+      tagLength: 128,
+    },
     key,
     toArrayBuffer(plaintext),
   );
   const { ciphertext, authTag } = splitCiphertextAndTag(combined);
-  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
   return packPacket({
     mode: EncryptionMode.Passphrase,
     flags,
@@ -273,10 +301,22 @@ export async function decryptWithPassphrase(
       'This image was not encrypted with a passphrase. Switch to Receiver Key or Link mode.',
     );
   }
+  const aad = buildPacketAad({
+    version: parsed.version,
+    mode: parsed.mode,
+    flags: parsed.flags,
+    salt: parsed.salt,
+    iv: parsed.iv,
+  });
   const key = await deriveAesKeyFromPassphrase(passphrase, parsed.salt, iterations, ['decrypt']);
   try {
     const plaintext = await getCrypto().subtle.decrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(parsed.iv), tagLength: 128 },
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(parsed.iv),
+        additionalData: toArrayBuffer(aad),
+        tagLength: 128,
+      },
       key,
       combineCiphertextAndTag(parsed.ciphertext, parsed.authTag),
     );
@@ -341,14 +381,26 @@ export async function encryptForReceiver(
   );
 
   const iv = randomBytes(IV_LENGTH);
+  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
+  const aad = buildPacketAad({
+    version: PACKET_VERSION,
+    mode: EncryptionMode.ReceiverKey,
+    flags,
+    salt: ephemeralRaw,
+    iv,
+  });
   const plaintext = encodeEnvelope(envelope);
   const combined = await subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv), tagLength: 128 },
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(iv),
+      additionalData: toArrayBuffer(aad),
+      tagLength: 128,
+    },
     aesKey,
     toArrayBuffer(plaintext),
   );
   const { ciphertext, authTag } = splitCiphertextAndTag(combined);
-  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
 
   return packPacket({
     mode: EncryptionMode.ReceiverKey,
@@ -390,10 +442,22 @@ export async function decryptWithReceiverKey(
     parsed.salt,
     'decrypt',
   );
+  const aad = buildPacketAad({
+    version: parsed.version,
+    mode: parsed.mode,
+    flags: parsed.flags,
+    salt: parsed.salt,
+    iv: parsed.iv,
+  });
 
   try {
     const plaintext = await subtle.decrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(parsed.iv), tagLength: 128 },
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(parsed.iv),
+        additionalData: toArrayBuffer(aad),
+        tagLength: 128,
+      },
       aesKey,
       combineCiphertextAndTag(parsed.ciphertext, parsed.authTag),
     );
@@ -415,20 +479,33 @@ export async function encryptForLinkFragment(
     'encrypt',
   ]);
   const iv = randomBytes(IV_LENGTH);
+  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
+  const salt = new Uint8Array(0);
+  const aad = buildPacketAad({
+    version: PACKET_VERSION,
+    mode: EncryptionMode.LinkFragment,
+    flags,
+    salt,
+    iv,
+  });
   const plaintext = encodeEnvelope(envelope);
   const combined = await subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv), tagLength: 128 },
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(iv),
+      additionalData: toArrayBuffer(aad),
+      tagLength: 128,
+    },
     aesKey,
     toArrayBuffer(plaintext),
   );
   const { ciphertext, authTag } = splitCiphertextAndTag(combined);
-  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
 
   return {
     packetBytes: packPacket({
       mode: EncryptionMode.LinkFragment,
       flags,
-      salt: new Uint8Array(0),
+      salt,
       iv,
       ciphertext,
       authTag,
@@ -453,9 +530,21 @@ export async function decryptWithLinkFragment(
   const aesKey = await subtle.importKey('raw', toArrayBuffer(rawKey), 'AES-GCM', false, [
     'decrypt',
   ]);
+  const aad = buildPacketAad({
+    version: parsed.version,
+    mode: parsed.mode,
+    flags: parsed.flags,
+    salt: parsed.salt,
+    iv: parsed.iv,
+  });
   try {
     const plaintext = await subtle.decrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(parsed.iv), tagLength: 128 },
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(parsed.iv),
+        additionalData: toArrayBuffer(aad),
+        tagLength: 128,
+      },
       aesKey,
       combineCiphertextAndTag(parsed.ciphertext, parsed.authTag),
     );

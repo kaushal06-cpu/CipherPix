@@ -22,6 +22,7 @@ import {
   authFetch,
   logOut,
   onAuthStateChanged,
+  setTotpSessionToken,
   signInWithGoogle,
   type User,
 } from './lib/firebase';
@@ -97,6 +98,11 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [loadingServerData, setLoadingServerData] = useState(false);
 
+  const [totpChallengeRequired, setTotpChallengeRequired] = useState(false);
+  const [totpChallengeCode, setTotpChallengeCode] = useState('');
+  const [totpChallengeError, setTotpChallengeError] = useState<string | null>(null);
+  const [totpChallengeBusy, setTotpChallengeBusy] = useState(false);
+
   const [lastGeneratedPng, setLastGeneratedPng] = useState<GeneratedPngResult | null>(null);
   const [preloadNonce, setPreloadNonce] = useState(0);
 
@@ -118,16 +124,29 @@ export default function App() {
     if (!auth.currentUser) return;
     setLoadingServerData(true);
     try {
-      const [meRes, contactsRes, inboxRes] = await Promise.all([
-        authFetch('/api/me'),
+      const meRes = await authFetch('/api/me');
+      if (meRes.ok) {
+        const meData = (await meRes.json()) as {
+          user: ServerUserProfile;
+          totpVerified?: boolean;
+        };
+        setUserProfile(meData.user);
+        if (meData.user.totpEnabled && !meData.totpVerified) {
+          setTotpChallengeRequired(true);
+          setServerContacts([]);
+          setInboxDrops([]);
+          setNotifications([]);
+          setAuditLogs([]);
+          return;
+        }
+        setTotpChallengeRequired(false);
+      }
+
+      const [contactsRes, inboxRes] = await Promise.all([
         authFetch('/api/contacts'),
         authFetch('/api/inbox'),
       ]);
 
-      if (meRes.ok) {
-        const meData = (await meRes.json()) as { user: ServerUserProfile };
-        setUserProfile(meData.user);
-      }
       if (contactsRes.ok) {
         const cData = (await contactsRes.json()) as { contacts: ServerContact[] };
         setServerContacts(cData.contacts);
@@ -157,6 +176,7 @@ export default function App() {
         void fetchServerData();
       } else {
         setUserProfile(null);
+        setTotpChallengeRequired(false);
         setServerContacts([]);
         setInboxDrops([]);
         setNotifications([]);
@@ -203,6 +223,34 @@ export default function App() {
 
   async function handleSignOut() {
     await logOut();
+  }
+
+  async function handleVerifyTotpChallenge() {
+    setTotpChallengeError(null);
+    if (!/^\d{6}$/.test(totpChallengeCode.trim())) {
+      setTotpChallengeError('Enter a valid 6-digit code from your authenticator app.');
+      return;
+    }
+    setTotpChallengeBusy(true);
+    try {
+      const res = await authFetch('/api/2fa/challenge', {
+        method: 'POST',
+        body: JSON.stringify({ code: totpChallengeCode.trim() }),
+      });
+      const data = (await res.json()) as { error?: string; totpSessionToken?: string };
+      if (!res.ok || !data.totpSessionToken) {
+        setTotpChallengeError(data.error || 'Invalid authenticator code.');
+        return;
+      }
+      setTotpSessionToken(data.totpSessionToken);
+      setTotpChallengeCode('');
+      setTotpChallengeRequired(false);
+      await fetchServerData();
+    } catch {
+      setTotpChallengeError('Network error verifying 2FA code.');
+    } finally {
+      setTotpChallengeBusy(false);
+    }
   }
 
   const unreadCount = inboxDrops.filter((d) => d.status === 'unread').length;
@@ -345,6 +393,48 @@ export default function App() {
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {firebaseUser && totpChallengeRequired && (
+          <div
+            role="region"
+            aria-label="Two-factor authentication check"
+            className="mb-6 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-blue-950 dark:text-blue-100">
+                Two-Factor Authentication Required
+              </p>
+              <p className="text-xs text-blue-800 dark:text-blue-300">
+                Enter your 6-digit TOTP authenticator code to unlock inbox, contacts, and account actions.
+              </p>
+              {totpChallengeError && (
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                  {totpChallengeError}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                aria-label="2FA authenticator code"
+                value={totpChallengeCode}
+                onChange={(e) => setTotpChallengeCode(e.target.value)}
+                placeholder="6-digit code"
+                className="w-32 rounded-lg border border-blue-200 dark:border-blue-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+              />
+              <button
+                type="button"
+                onClick={handleVerifyTotpChallenge}
+                disabled={totpChallengeBusy}
+                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap"
+              >
+                {totpChallengeBusy ? 'Verifying...' : 'Unlock Account'}
+              </button>
+            </div>
           </div>
         )}
 

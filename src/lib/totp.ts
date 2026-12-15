@@ -102,3 +102,7 @@ export function decryptTotpSecret(payload: string): string {
   ]);
   return dec.toString('utf8');
 }
+
+export function hashTotpSecretForSession(totpSecretEnc: string): string {
+  return crypto.createHash('sha256').update(totpSecretEnc, 'utf8').digest('hex').slice(0, 16);
+}

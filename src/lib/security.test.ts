@@ -20,9 +20,39 @@ import {
 } from './totp.ts';
 import {
   csrfProtection,
+  getClientIp,
+  issueAttemptNonce,
   issueCsrfToken,
+  issueTotpSessionToken,
+  verifyAttemptNonce,
   verifyCsrfToken,
+  verifyTotpSessionToken,
 } from '../middleware/security.ts';
+
+test('getClientIp ignores forged X-Forwarded-For headers and uses Express req.ip', () => {
+  const req = {
+    ip: '198.51.100.42',
+    headers: { 'x-forwarded-for': '1.2.3.4, 198.51.100.42' },
+    socket: { remoteAddress: '10.0.0.1' },
+  } as unknown as Request;
+
+  assert.equal(getClientIp(req), '198.51.100.42');
+});
+
+test('2FA session tokens & attempt nonces enforce binding and reject tampering', () => {
+  setSecretForTesting('CSRF_SECRET', '2fa-session-and-nonce-hmac-test-secret-32-chars');
+
+  const token = issueTotpSessionToken('uid-alice', 'ver1');
+  assert.equal(verifyTotpSessionToken(token, 'uid-alice', 'ver1'), true);
+  assert.equal(verifyTotpSessionToken(token, 'uid-mallory', 'ver1'), false);
+  assert.equal(verifyTotpSessionToken(token, 'uid-alice', 'ver2'), false);
+
+  const nonce = issueAttemptNonce('drop_abc12345', 7, 2);
+  const ok = verifyAttemptNonce(nonce, 'drop_abc12345', 7);
+  assert.deepEqual(ok, { valid: true, attemptsUsed: 2 });
+  assert.deepEqual(verifyAttemptNonce(nonce, 'drop_other999', 7), { valid: false });
+  assert.deepEqual(verifyAttemptNonce(nonce, 'drop_abc12345', 99), { valid: false });
+});
 
 test('Production config fails closed without persistent CSRF, TOTP secrets, or Redis URL', () => {
   assert.throws(

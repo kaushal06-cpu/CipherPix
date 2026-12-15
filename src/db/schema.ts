@@ -55,6 +55,7 @@ export const drops = pgTable('drops', {
   imageStorageKey: text('image_storage_key').notNull(),
   encryptedImageBase64: text('encrypted_image_base64').notNull(),
   imageSha256: text('image_sha256').notNull(),
+  receiptSha256: text('receipt_sha256'),
   byteSize: integer('byte_size').notNull(),
   burnAfterReading: boolean('burn_after_reading').notNull().default(false),
   maxAttempts: integer('max_attempts').notNull().default(5),
