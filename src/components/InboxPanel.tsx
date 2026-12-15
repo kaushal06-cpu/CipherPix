@@ -4,6 +4,7 @@ import { authFetch } from '../lib/firebase';
 export interface InboxDropItem {
   id: string;
   mode: string;
+  containerType?: 'image' | 'audio' | 'video';
   disguised: boolean;
   hasAttachment: boolean;
   byteSize: number;
@@ -104,7 +105,8 @@ export function InboxPanel({
             Encrypted Inbox
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Server stores only ciphertext PNG containers, expiry timestamps, and read state.
+            Server stores only ciphertext containers (PNG/WAV/Video), expiry timestamps, and read
+            state.
           </p>
         </div>
 
@@ -187,7 +189,19 @@ export function InboxPanel({
                       {(drop.byteSize / 1024).toFixed(1)} KB
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{drop.disguised ? 'LSB Cover Photo' : 'Noise PNG'}</span>
+                    <span>
+                      {drop.containerType === 'audio'
+                        ? drop.disguised
+                          ? 'Cover Audio LSB (WAV)'
+                          : 'Cipher Audio (WAV)'
+                        : drop.containerType === 'video'
+                          ? drop.disguised
+                            ? 'Cover Video Box'
+                            : 'Cipher Video'
+                          : drop.disguised
+                            ? 'LSB Cover Photo'
+                            : 'Noise PNG'}
+                    </span>
                     {drop.hasAttachment && (
                       <>
                         <span aria-hidden="true">·</span>

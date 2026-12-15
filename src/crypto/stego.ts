@@ -17,8 +17,8 @@ export interface StegoAnalysisResult {
   summary: string;
 }
 
-const CARRIER_NONCE_LEN = 16;
-const CARRIER_HEADER_OVERHEAD = CARRIER_NONCE_LEN + 4; // 16-byte random nonce + 4-byte length
+export const CARRIER_NONCE_LEN = 16;
+export const CARRIER_HEADER_OVERHEAD = CARRIER_NONCE_LEN + 4; // 16-byte random nonce + 4-byte length
 
 // Pure-TS ChaCha20 block PRF for synchronous, dependency-free pixel whitening.
 // Eliminates deterministic CPIX magic bytes & length patterns from raw container pixels.
@@ -73,7 +73,7 @@ function chacha20Block(nonce16: Uint8Array, counter: number, outBytes: Uint8Arra
   }
 }
 
-function xorWithKeystream(nonce16: Uint8Array, input: Uint8Array): Uint8Array {
+export function xorWithKeystream(nonce16: Uint8Array, input: Uint8Array): Uint8Array {
   const out = new Uint8Array(input.length);
   const block = new Uint8Array(64);
   let counter = 0;
@@ -87,7 +87,7 @@ function xorWithKeystream(nonce16: Uint8Array, input: Uint8Array): Uint8Array {
   return out;
 }
 
-function buildWhitenedContainerPayload(packetBytes: Uint8Array): Uint8Array {
+export function buildWhitenedContainerPayload(packetBytes: Uint8Array): Uint8Array {
   const framed = new Uint8Array(4 + packetBytes.length);
   new DataView(framed.buffer).setUint32(0, packetBytes.length, false);
   framed.set(packetBytes, 4);
@@ -101,7 +101,7 @@ function buildWhitenedContainerPayload(packetBytes: Uint8Array): Uint8Array {
   return container;
 }
 
-function unwhitenPacketLength(nonce16: Uint8Array, maskedLenBytes: Uint8Array): number {
+export function unwhitenPacketLength(nonce16: Uint8Array, maskedLenBytes: Uint8Array): number {
   const lenPlain = xorWithKeystream(nonce16, maskedLenBytes);
   return new DataView(lenPlain.buffer, lenPlain.byteOffset, lenPlain.byteLength).getUint32(0, false);
 }

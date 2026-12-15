@@ -22,7 +22,14 @@ import {
   decryptWithReceiverKey,
   unwrapPrivateKeyWithPassword,
 } from '../crypto/cipher';
-import { base64ToPngBlob, decodePngBlobToPacket } from '../crypto/canvasCodec';
+import {
+  base64ToMediaBlob,
+  decodePngBlobToPacket,
+  detectContainerMimeType,
+  type ContainerMediaType,
+} from '../crypto/canvasCodec';
+import { decodeAudioBlobToPacket } from '../crypto/audioCodec';
+import { decodeVideoBlobToPacket } from '../crypto/videoCodec';
 import {
   DecryptionFailedError,
   EncryptionMode,
@@ -32,7 +39,7 @@ import {
 } from '../crypto/packet';
 import { csrfFetch } from '../lib/firebase';
 import { loadEncryptedVaultFromDevice } from '../lib/localVault';
-import type { GeneratedPngResult } from './ComposeWizard';
+import type { ContainerCarrierType, GeneratedPngResult } from './ComposeWizard';
 
 interface DecryptStudioProps {
   activeDropId: string | null;
@@ -71,9 +78,10 @@ export function DecryptStudio({
   const [dropLoadError, setDropLoadError] = useState<string | null>(null);
 
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('');
+  const [previewMediaType, setPreviewMediaType] = useState<ContainerMediaType>('image');
   const [packetBytes, setPacketBytes] = useState<Uint8Array | null>(null);
   const [parsedPacket, setParsedPacket] = useState<ParsedPacket | null>(null);
-  const [carrierType, setCarrierType] = useState<'noise' | 'lsb-1' | 'lsb-2' | 'lsb-adaptive' | null>(null);
+  const [carrierType, setCarrierType] = useState<ContainerCarrierType | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [passphrase, setPassphrase] = useState('');
@@ -119,6 +127,10 @@ export function DecryptStudio({
     setParsedPacket(null);
     setCarrierType(null);
 
+    const headBytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const detected = detectContainerMimeType(headBytes);
+    setPreviewMediaType(detected.mediaType);
+
     if (previewUrl) {
       setImagePreviewUrl(previewUrl);
     } else {
@@ -128,16 +140,28 @@ export function DecryptStudio({
     }
 
     try {
-      const result = await decodePngBlobToPacket(blob);
-      setPacketBytes(result.packetBytes);
-      setParsedPacket(result.parsed);
-      setCarrierType(result.carrier);
+      if (detected.mediaType === 'audio') {
+        const result = await decodeAudioBlobToPacket(blob);
+        setPacketBytes(result.packetBytes);
+        setParsedPacket(result.parsed);
+        setCarrierType(result.carrier);
+      } else if (detected.mediaType === 'video') {
+        const result = await decodeVideoBlobToPacket(blob);
+        setPacketBytes(result.packetBytes);
+        setParsedPacket(result.parsed);
+        setCarrierType(result.carrier);
+      } else {
+        const result = await decodePngBlobToPacket(blob);
+        setPacketBytes(result.packetBytes);
+        setParsedPacket(result.parsed);
+        setCarrierType(result.carrier);
+      }
     } catch (err) {
       if (err instanceof ImageCorruptedError) {
         setParseError(err.message);
       } else {
         setParseError(
-          'Unable to extract CipherPix packet from this image. Ensure it is an uncompressed PNG.',
+          'Unable to extract CipherPix packet from this media file. Ensure it was not lossily compressed.',
         );
       }
     }
@@ -188,11 +212,11 @@ export function DecryptStudio({
           expiresAt: data.drop.expiresAt,
           attemptNonce: data.drop.attemptNonce,
         });
-        const pngBlob = base64ToPngBlob(data.drop.encryptedImageBase64);
-        await inspectImageBlob(pngBlob);
+        const media = base64ToMediaBlob(data.drop.encryptedImageBase64);
+        await inspectImageBlob(media.blob);
       })
       .catch(() => {
-        if (!cancelled) setDropLoadError('Network error retrieving encrypted image.');
+        if (!cancelled) setDropLoadError('Network error retrieving encrypted media.');
       })
       .finally(() => {
         if (!cancelled) setLoadingDrop(false);
@@ -373,11 +397,11 @@ export function DecryptStudio({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-            Decrypt a CipherPix Image
+            Decrypt a CipherPix File
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Drop an encrypted PNG below — all pixel parsing and decryption run solely in your
-            browser.
+            Drop an encrypted PNG, WAV audio, or MP4/WebM video below — parsing and decryption run
+            solely in your browser.
           </p>
         </div>
 
@@ -388,14 +412,14 @@ export function DecryptStudio({
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <FileCheck2 className="h-4 w-4 text-blue-600" />
-            <span>Load Last Generated PNG</span>
+            <span>Load Last Generated {lastGeneratedPng.fileExtension.toUpperCase()}</span>
           </button>
         )}
       </div>
 
       {loadingDrop && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-          Fetching encrypted PNG from drop storage...
+          Fetching encrypted media from drop storage...
         </div>
       )}
 
@@ -430,21 +454,37 @@ export function DecryptStudio({
           >
             {imagePreviewUrl ? (
               <div className="space-y-3">
-                <div className="h-44 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-950 p-2 overflow-hidden">
-                  <img
-                    src={imagePreviewUrl}
-                    alt="Uploaded encrypted PNG"
-                    referrerPolicy="no-referrer"
-                    className="max-h-full max-w-full object-contain rounded"
-                    style={{ imageRendering: carrierType === 'noise' ? 'pixelated' : 'auto' }}
-                  />
-                </div>
+                {previewMediaType === 'audio' ? (
+                  <div className="rounded-lg bg-slate-100 dark:bg-slate-950 p-4">
+                    <audio controls src={imagePreviewUrl} className="w-full" />
+                  </div>
+                ) : previewMediaType === 'video' ? (
+                  <div className="rounded-lg bg-black overflow-hidden">
+                    <video
+                      controls
+                      muted
+                      playsInline
+                      src={imagePreviewUrl}
+                      className="w-full max-h-48"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-44 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-950 p-2 overflow-hidden">
+                    <img
+                      src={imagePreviewUrl}
+                      alt="Uploaded encrypted CipherPix preview"
+                      referrerPolicy="no-referrer"
+                      className="max-h-full max-w-full object-contain rounded"
+                      style={{ imageRendering: carrierType === 'noise' ? 'pixelated' : 'auto' }}
+                    />
+                  </div>
+                )}
                 <label
                   htmlFor="decrypt-file-input"
                   className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  <span>Choose Another PNG</span>
+                  <span>Choose Another File</span>
                 </label>
               </div>
             ) : (
@@ -452,24 +492,24 @@ export function DecryptStudio({
                 <Upload className="h-8 w-8 mx-auto text-slate-400" />
                 <div className="space-y-1">
                   <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Drag & drop an encrypted PNG
+                    Drag &amp; drop an encrypted PNG, WAV, or Video
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Supports both noise PNGs and LSB-disguised cover photos
+                    Supports PNG pixels/LSB, 16-bit WAV audio, and MP4/WebM containers
                   </p>
                 </div>
                 <label
                   htmlFor="decrypt-file-input"
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
                 >
-                  <span>Select PNG File</span>
+                  <span>Select Media File</span>
                 </label>
               </div>
             )}
             <input
               id="decrypt-file-input"
               type="file"
-              accept="image/png,image/*"
+              accept="image/png,image/*,audio/wav,audio/x-wav,.wav,video/mp4,video/webm,.mp4,.webm"
               onChange={handleFileSelect}
               className="sr-only"
             />
@@ -504,7 +544,17 @@ export function DecryptStudio({
                 <div className="flex justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800">
                   <dt className="text-slate-500 dark:text-slate-400">Carrier</dt>
                   <dd className="font-mono text-slate-900 dark:text-slate-100">
-                    {carrierType === 'noise' ? 'Raw RGB Noise' : `Steganography (${carrierType})`}
+                    {carrierType === 'noise'
+                      ? 'Raw RGB Noise (PNG)'
+                      : carrierType === 'audio-pcm'
+                        ? '16-bit PCM Audio (WAV)'
+                        : carrierType?.startsWith('audio-lsb')
+                          ? `Audio Stego (${carrierType})`
+                          : carrierType === 'video-mp4'
+                            ? 'MP4 Container Box'
+                            : carrierType === 'video-webm'
+                              ? 'WebM EBML Void'
+                              : `Image Stego (${carrierType})`}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2 py-1">
@@ -536,11 +586,11 @@ export function DecryptStudio({
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
               <Lock className="h-7 w-7 mx-auto text-slate-400" />
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Waiting for an encrypted PNG
+                Waiting for an encrypted media file
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Upload a CipherPix image or open a one-time secure link to inspect its cryptographic
-                header and unlock its contents locally.
+                Upload a CipherPix PNG, WAV, or MP4/WebM file — or open a secure link — to inspect
+                its cryptographic header and unlock its contents locally.
               </p>
             </div>
           )}

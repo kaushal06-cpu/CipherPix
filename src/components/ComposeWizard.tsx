@@ -9,11 +9,13 @@ import {
   Eye,
   EyeOff,
   FileUp,
+  Film,
   Flame,
   Image as ImageIcon,
   KeyRound,
   Link2,
   Lock,
+  Music,
   Paperclip,
   Send,
   Shield,
@@ -30,19 +32,45 @@ import {
   blobToBase64,
   encodePacketToPngBlob,
   inspectCoverCapacity,
+  type ContainerMediaType,
 } from '../crypto/canvasCodec';
+import {
+  createSampleCoverAudioFile,
+  encodePacketToAudioBlob,
+  inspectAudioCoverCapacity,
+  type AudioAnalysisResult,
+  type AudioCarrierType,
+} from '../crypto/audioCodec';
+import {
+  encodePacketToVideoBlob,
+  type VideoAnalysisResult,
+  type VideoCarrierType,
+} from '../crypto/videoCodec';
 import type { StegoAnalysisResult } from '../crypto/stego';
 import { authFetch, csrfFetch } from '../lib/firebase';
 import type { LocalContact } from '../lib/localVault';
 import { QrCodeCanvas } from './QrCodeCanvas';
 
+export type ContainerCarrierType =
+  | 'noise'
+  | 'lsb-1'
+  | 'lsb-2'
+  | 'lsb-adaptive'
+  | AudioCarrierType
+  | VideoCarrierType;
+
 export interface GeneratedPngResult {
   blob: Blob;
   dataUrl: string;
-  width: number;
-  height: number;
-  carrier: 'noise' | 'lsb-1' | 'lsb-2' | 'lsb-adaptive';
+  mediaType: ContainerMediaType;
+  mimeType: 'image/png' | 'audio/wav' | 'video/mp4' | 'video/webm';
+  fileExtension: 'png' | 'wav' | 'mp4' | 'webm';
+  width?: number;
+  height?: number;
+  carrier: ContainerCarrierType;
   stegoAnalysis?: StegoAnalysisResult;
+  audioAnalysis?: AudioAnalysisResult;
+  videoAnalysis?: VideoAnalysisResult;
   mode: 'receiver_key' | 'passphrase' | 'link_fragment';
   packetBytesLength: number;
   hasAttachment: boolean;
@@ -171,6 +199,8 @@ export function ComposeWizard({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
 
+  const [mediaType, setMediaType] = useState<ContainerMediaType>('image');
+
   const [disguiseEnabled, setDisguiseEnabled] = useState(false);
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [coverPreviewUrl, setCoverPreviewUrl] = useState<string>('');
@@ -181,6 +211,21 @@ export function ComposeWizard({
     height: number;
     capacityBytes: number;
   } | null>(null);
+
+  const [audioDisguiseEnabled, setAudioDisguiseEnabled] = useState(false);
+  const [audioCoverFile, setAudioCoverFile] = useState<File | null>(null);
+  const [audioCoverPreviewUrl, setAudioCoverPreviewUrl] = useState<string>('');
+  const [audioBitsPerSample, setAudioBitsPerSample] = useState<1 | 2>(1);
+  const [audioCoverCapacity, setAudioCoverCapacity] = useState<{
+    sampleRate: number;
+    channels: number;
+    durationSec: number;
+    capacityBytes: number;
+  } | null>(null);
+
+  const [videoDisguiseEnabled, setVideoDisguiseEnabled] = useState(false);
+  const [videoCoverFile, setVideoCoverFile] = useState<File | null>(null);
+  const [videoCoverPreviewUrl, setVideoCoverPreviewUrl] = useState<string>('');
 
   const [burnAfterReading, setBurnAfterReading] = useState(false);
   const [expiresInHours, setExpiresInHours] = useState<number>(24);
@@ -235,19 +280,56 @@ export function ComposeWizard({
     return () => URL.revokeObjectURL(url);
   }, [coverFile, bitsPerChannel, adaptiveEdgeMode]);
 
+  useEffect(() => {
+    if (!audioCoverFile) {
+      setAudioCoverCapacity(null);
+      setAudioCoverPreviewUrl('');
+      return;
+    }
+    const url = URL.createObjectURL(audioCoverFile);
+    setAudioCoverPreviewUrl(url);
+    inspectAudioCoverCapacity(audioCoverFile, audioBitsPerSample)
+      .then((cap) => setAudioCoverCapacity(cap))
+      .catch(() => setAudioCoverCapacity(null));
+    return () => URL.revokeObjectURL(url);
+  }, [audioCoverFile, audioBitsPerSample]);
+
+  useEffect(() => {
+    if (!videoCoverFile) {
+      setVideoCoverPreviewUrl('');
+      return;
+    }
+    const url = URL.createObjectURL(videoCoverFile);
+    setVideoCoverPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [videoCoverFile]);
+
   const strength = estimatePassphraseStrength(passphrase);
   const capacityRatio =
     coverCapacity && coverCapacity.capacityBytes > 0
       ? Math.min(100, Math.round((estimatedPayloadBytes / coverCapacity.capacityBytes) * 100))
       : 0;
   const exceedsCover =
-    disguiseEnabled && coverCapacity !== null && estimatedPayloadBytes > coverCapacity.capacityBytes;
+    mediaType === 'image' &&
+    disguiseEnabled &&
+    coverCapacity !== null &&
+    estimatedPayloadBytes > coverCapacity.capacityBytes;
+
+  const audioCapacityRatio =
+    audioCoverCapacity && audioCoverCapacity.capacityBytes > 0
+      ? Math.min(100, Math.round((estimatedPayloadBytes / audioCoverCapacity.capacityBytes) * 100))
+      : 0;
+  const exceedsAudioCover =
+    mediaType === 'audio' &&
+    audioDisguiseEnabled &&
+    audioCoverCapacity !== null &&
+    estimatedPayloadBytes > audioCoverCapacity.capacityBytes;
 
   async function handleAttachmentUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 1_500_000) {
-      setErrorMsg('Attachment must be 1.5 MB or smaller to fit cleanly in a PNG container.');
+      setErrorMsg('Attachment must be 1.5 MB or smaller to fit cleanly in a media container.');
       return;
     }
     setErrorMsg(null);
@@ -271,6 +353,29 @@ export function ComposeWizard({
     setErrorMsg(null);
     const sample = await createSampleCoverPng();
     setCoverFile(sample);
+  }
+
+  function handleAudioCoverUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    setAudioCoverFile(file);
+  }
+
+  function handleUseSampleAudioCover() {
+    setErrorMsg(null);
+    setAudioCoverFile(createSampleCoverAudioFile());
+  }
+
+  function handleVideoCoverUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4_500_000) {
+      setErrorMsg('Cover video must be 4.5 MB or smaller for encrypted link/inbox delivery.');
+      return;
+    }
+    setErrorMsg(null);
+    setVideoCoverFile(file);
   }
 
   async function handleLookupRecipient() {
@@ -330,12 +435,24 @@ export function ComposeWizard({
       setErrorMsg('Select a recipient contact, use your device key, or paste a receiver public key.');
       return;
     }
-    if (disguiseEnabled && !coverFile) {
+    if (mediaType === 'image' && disguiseEnabled && !coverFile) {
       setErrorMsg('Upload a cover photo or generate a sample cover for LSB disguise mode.');
       return;
     }
     if (exceedsCover) {
       setErrorMsg('Payload exceeds cover photo capacity. Switch to 2-bit LSB or disable disguise mode.');
+      return;
+    }
+    if (mediaType === 'audio' && audioDisguiseEnabled && !audioCoverFile) {
+      setErrorMsg('Upload a cover audio file or generate a sample cover for audio LSB mode.');
+      return;
+    }
+    if (exceedsAudioCover) {
+      setErrorMsg('Payload exceeds cover audio capacity. Switch to 2-bit LSB or use Cipher Audio (PCM).');
+      return;
+    }
+    if (mediaType === 'video' && videoDisguiseEnabled && !videoCoverFile) {
+      setErrorMsg('Upload an MP4 or WebM cover video, or disable cover mode to generate a Cipher Video.');
       return;
     }
 
@@ -368,29 +485,80 @@ export function ComposeWizard({
         linkKeyFragment = linkEnc.keyBase64Url;
       }
 
-      const encoded = await encodePacketToPngBlob(packetBytes, {
-        coverFile: disguiseEnabled ? coverFile : null,
-        bitsPerChannel,
-        adaptive: disguiseEnabled && adaptiveEdgeMode,
-      });
+      let generated: GeneratedPngResult;
 
-      const generated: GeneratedPngResult = {
-        blob: encoded.blob,
-        dataUrl: encoded.dataUrl,
-        width: encoded.width,
-        height: encoded.height,
-        carrier: encoded.carrier,
-        stegoAnalysis: encoded.analysis,
-        mode,
-        packetBytesLength: packetBytes.length,
-        hasAttachment: Boolean(attachment),
-        burnAfterReading,
-        expiresInHours,
-        maxAttempts,
-        receiptSha256: receiptProof.receiptSha256,
-        linkKeyFragment,
-        recipientHandle: recipientLabel || recipientQuery || undefined,
-      };
+      if (mediaType === 'image') {
+        const encoded = await encodePacketToPngBlob(packetBytes, {
+          coverFile: disguiseEnabled ? coverFile : null,
+          bitsPerChannel,
+          adaptive: disguiseEnabled && adaptiveEdgeMode,
+        });
+        generated = {
+          blob: encoded.blob,
+          dataUrl: encoded.dataUrl,
+          mediaType: 'image',
+          mimeType: 'image/png',
+          fileExtension: 'png',
+          width: encoded.width,
+          height: encoded.height,
+          carrier: encoded.carrier,
+          stegoAnalysis: encoded.analysis,
+          mode,
+          packetBytesLength: packetBytes.length,
+          hasAttachment: Boolean(attachment),
+          burnAfterReading,
+          expiresInHours,
+          maxAttempts,
+          receiptSha256: receiptProof.receiptSha256,
+          linkKeyFragment,
+          recipientHandle: recipientLabel || recipientQuery || undefined,
+        };
+      } else if (mediaType === 'audio') {
+        const encoded = await encodePacketToAudioBlob(packetBytes, {
+          coverFile: audioDisguiseEnabled ? audioCoverFile : null,
+          bitsPerSampleSlot: audioBitsPerSample,
+        });
+        generated = {
+          blob: encoded.blob,
+          dataUrl: encoded.dataUrl,
+          mediaType: 'audio',
+          mimeType: 'audio/wav',
+          fileExtension: 'wav',
+          carrier: encoded.carrier,
+          audioAnalysis: encoded.audioAnalysis,
+          mode,
+          packetBytesLength: packetBytes.length,
+          hasAttachment: Boolean(attachment),
+          burnAfterReading,
+          expiresInHours,
+          maxAttempts,
+          receiptSha256: receiptProof.receiptSha256,
+          linkKeyFragment,
+          recipientHandle: recipientLabel || recipientQuery || undefined,
+        };
+      } else {
+        const encoded = await encodePacketToVideoBlob(packetBytes, {
+          coverFile: videoDisguiseEnabled ? videoCoverFile : null,
+        });
+        generated = {
+          blob: encoded.blob,
+          dataUrl: encoded.dataUrl,
+          mediaType: 'video',
+          mimeType: encoded.mimeType,
+          fileExtension: encoded.mimeType === 'video/mp4' ? 'mp4' : 'webm',
+          carrier: encoded.carrier,
+          videoAnalysis: encoded.videoAnalysis,
+          mode,
+          packetBytesLength: packetBytes.length,
+          hasAttachment: Boolean(attachment),
+          burnAfterReading,
+          expiresInHours,
+          maxAttempts,
+          receiptSha256: receiptProof.receiptSha256,
+          linkKeyFragment,
+          recipientHandle: recipientLabel || recipientQuery || undefined,
+        };
+      }
 
       setResult(generated);
       setShareUrl('');
@@ -398,7 +566,7 @@ export function ComposeWizard({
       onImageGenerated(generated);
       setStep(3);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Encryption or PNG encoding failed.');
+      setErrorMsg(err instanceof Error ? err.message : 'Encryption or media encoding failed.');
     } finally {
       setEncrypting(false);
     }
@@ -409,7 +577,7 @@ export function ComposeWizard({
     const url = URL.createObjectURL(result.blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cipherpix-${result.carrier}-${Date.now()}.png`;
+    a.download = `cipherpix-${result.carrier}-${Date.now()}.${result.fileExtension}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -422,11 +590,14 @@ export function ComposeWizard({
     setErrorMsg(null);
     try {
       const b64 = await blobToBase64(result.blob);
+      const isDisguised =
+        result.carrier !== 'noise' && result.carrier !== 'audio-pcm';
       const res = await csrfFetch('/api/drops', {
         method: 'POST',
         body: JSON.stringify({
           mode: result.mode,
-          disguised: result.carrier !== 'noise',
+          containerType: result.mediaType,
+          disguised: isDisguised,
           hasAttachment: result.hasAttachment,
           encryptedImageBase64: b64,
           receiptSha256: result.receiptSha256,
@@ -460,12 +631,15 @@ export function ComposeWizard({
     setErrorMsg(null);
     try {
       const b64 = await blobToBase64(result.blob);
+      const isDisguised =
+        result.carrier !== 'noise' && result.carrier !== 'audio-pcm';
       const res = await authFetch('/api/drops', {
         method: 'POST',
         body: JSON.stringify({
           mode: result.mode,
+          containerType: result.mediaType,
           recipientHandle: result.recipientHandle,
-          disguised: result.carrier !== 'noise',
+          disguised: isDisguised,
           hasAttachment: result.hasAttachment,
           encryptedImageBase64: b64,
           receiptSha256: result.receiptSha256,
@@ -510,10 +684,10 @@ export function ComposeWizard({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-            Encrypt a Message into an Image
+            Encrypt a Message into Media
           </h1>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            AES-256-GCM · 12-byte random IV · Client-side Web Crypto API
+            AES-256-GCM · 12-byte random IV · Image (PNG), Audio (WAV), or Video (MP4/WebM)
           </p>
         </div>
 
@@ -521,7 +695,7 @@ export function ComposeWizard({
           {[
             { id: 1 as const, label: '01. Write' },
             { id: 2 as const, label: '02. Security' },
-            { id: 3 as const, label: '03. Get Image' },
+            { id: 3 as const, label: '03. Get Container' },
           ].map((item) => {
             const active = step === item.id;
             const completed = step > item.id;
@@ -581,7 +755,7 @@ export function ComposeWizard({
               rows={8}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="Write the message you want encrypted inside a lossless PNG..."
+              placeholder="Write the message you want encrypted inside a lossless image, audio, or video container..."
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-4 py-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
 
@@ -647,10 +821,9 @@ export function ComposeWizard({
                 </dd>
               </div>
               <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                <dt className="text-slate-500 dark:text-slate-400">Noise PNG Matrix</dt>
+                <dt className="text-slate-500 dark:text-slate-400">Supported Carriers</dt>
                 <dd className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-                  {Math.max(64, Math.ceil(Math.sqrt(Math.ceil((estimatedPayloadBytes + 4) / 3))))} ×{' '}
-                  {Math.max(64, Math.ceil(Math.sqrt(Math.ceil((estimatedPayloadBytes + 4) / 3))))} px
+                  PNG · WAV · MP4/WebM
                 </dd>
               </div>
               <div className="flex items-center justify-between py-2">
@@ -661,8 +834,8 @@ export function ComposeWizard({
               </div>
             </dl>
             <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              Your browser encrypts the text and attachment before packing pixels. The image is
-              only a container; security relies on Web Crypto AES-256-GCM.
+              Your browser encrypts the text and attachment before packing into PNG pixels, WAV PCM
+              audio samples, or MP4/WebM container boxes.
             </p>
           </aside>
         </div>
@@ -864,148 +1037,414 @@ export function ComposeWizard({
               </div>
             )}
 
-            {/* Steganography Disguise Toggle */}
+            {/* 2. Carrier Medium & Steganography */}
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    2. Cover Photo Disguise (LSB Steganography)
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Embed the encrypted packet into the lowest bits of a cover photo instead of
-                    visible noise.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={disguiseEnabled}
-                  aria-label="Enable cover photo disguise"
-                  onClick={() => setDisguiseEnabled((v) => !v)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                    disguiseEnabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+                  2. Carrier Medium &amp; Steganography
+                </h2>
+                <div
+                  role="tablist"
+                  aria-label="Carrier medium"
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
                 >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                      disguiseEnabled ? 'translate-x-5' : 'translate-x-0'
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mediaType === 'image'}
+                    onClick={() => setMediaType('image')}
+                    className={`flex items-center justify-center gap-2 px-3 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      mediaType === 'image'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
-                  />
-                </button>
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Image (PNG)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mediaType === 'audio'}
+                    onClick={() => setMediaType('audio')}
+                    className={`flex items-center justify-center gap-2 px-3 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      mediaType === 'audio'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Music className="h-3.5 w-3.5" />
+                    <span>Audio (WAV)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mediaType === 'video'}
+                    onClick={() => setMediaType('video')}
+                    className={`flex items-center justify-center gap-2 px-3 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      mediaType === 'video'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    <span>Video (MP4/WebM)</span>
+                  </button>
+                </div>
               </div>
 
-              {disguiseEnabled && (
-                <div className="space-y-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label
-                      htmlFor="cover-upload"
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <FileUp className="h-3.5 w-3.5" />
-                      <span>{coverFile ? 'Change Cover Photo' : 'Upload Cover Photo'}</span>
-                    </label>
-                    <input
-                      id="cover-upload"
-                      type="file"
-                      accept="image/*"
-                      onChange={handleCoverUpload}
-                      className="sr-only"
-                    />
+              {mediaType === 'image' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Cover Photo Disguise (LSB Steganography)
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Embed the encrypted packet into the lowest bits of a cover photo instead of
+                        visible noise.
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={handleUseSampleCover}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900 whitespace-nowrap shrink-0"
+                      role="switch"
+                      aria-checked={disguiseEnabled}
+                      aria-label="Enable cover photo disguise"
+                      onClick={() => setDisguiseEnabled((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        disguiseEnabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
                     >
-                      <ImageIcon className="h-3.5 w-3.5" />
-                      <span>Use Sample Cover</span>
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          disguiseEnabled ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
                     </button>
-
-                    <div className="flex flex-wrap items-center gap-1 ml-auto">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdaptiveEdgeMode(true);
-                          setBitsPerChannel(1);
-                        }}
-                        className={`px-2.5 py-1 rounded text-xs font-medium ${
-                          adaptiveEdgeMode
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        Adaptive Edge
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdaptiveEdgeMode(false);
-                          setBitsPerChannel(1);
-                        }}
-                        className={`px-2.5 py-1 rounded text-xs font-medium ${
-                          !adaptiveEdgeMode && bitsPerChannel === 1
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        1-bit LSB
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdaptiveEdgeMode(false);
-                          setBitsPerChannel(2);
-                        }}
-                        className={`px-2.5 py-1 rounded text-xs font-medium ${
-                          !adaptiveEdgeMode && bitsPerChannel === 2
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        2-bit LSB
-                      </button>
-                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {adaptiveEdgeMode
-                      ? 'Adaptive Edge mode concentrates bits into high-texture edges first so smooth areas keep natural Pairs-of-Values variance.'
-                      : 'Sequential LSB writes top-to-bottom; 2-bit LSB doubles capacity at slightly higher pixel distortion.'}
-                  </p>
 
-                  {coverCapacity && (
-                    <div className="flex flex-col sm:flex-row gap-4 items-center">
-                      {coverPreviewUrl && (
-                        <img
-                          src={coverPreviewUrl}
-                          alt="Selected cover preview"
-                          referrerPolicy="no-referrer"
-                          className="w-24 h-16 object-cover rounded-lg border border-slate-200 dark:border-slate-800 shrink-0"
+                  {disguiseEnabled && (
+                    <div className="space-y-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label
+                          htmlFor="cover-upload"
+                          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <FileUp className="h-3.5 w-3.5" />
+                          <span>{coverFile ? 'Change Cover Photo' : 'Upload Cover Photo'}</span>
+                        </label>
+                        <input
+                          id="cover-upload"
+                          type="file"
+                          accept="image/*"
+                          onChange={handleCoverUpload}
+                          className="sr-only"
                         />
-                      )}
-                      <div className="flex-1 w-full space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-slate-700 dark:text-slate-300">
-                            Cover Capacity ({coverCapacity.width}×{coverCapacity.height})
-                          </span>
-                          <span
-                            className={`font-mono tabular-nums font-semibold ${
-                              exceedsCover
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-emerald-700 dark:text-emerald-400'
+                        <button
+                          type="button"
+                          onClick={handleUseSampleCover}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900 whitespace-nowrap shrink-0"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          <span>Use Sample Cover</span>
+                        </button>
+
+                        <div className="flex flex-wrap items-center gap-1 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdaptiveEdgeMode(true);
+                              setBitsPerChannel(1);
+                            }}
+                            className={`px-2.5 py-1 rounded text-xs font-medium ${
+                              adaptiveEdgeMode
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                             }`}
                           >
-                            {estimatedPayloadBytes.toLocaleString()} /{' '}
-                            {coverCapacity.capacityBytes.toLocaleString()} B ({capacityRatio}%)
-                          </span>
-                        </div>
-                        <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className={`h-full transition-all ${
-                              exceedsCover ? 'bg-rose-600' : 'bg-blue-600'
+                            Adaptive Edge
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdaptiveEdgeMode(false);
+                              setBitsPerChannel(1);
+                            }}
+                            className={`px-2.5 py-1 rounded text-xs font-medium ${
+                              !adaptiveEdgeMode && bitsPerChannel === 1
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                             }`}
-                            style={{ width: `${capacityRatio}%` }}
-                          />
+                          >
+                            1-bit LSB
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdaptiveEdgeMode(false);
+                              setBitsPerChannel(2);
+                            }}
+                            className={`px-2.5 py-1 rounded text-xs font-medium ${
+                              !adaptiveEdgeMode && bitsPerChannel === 2
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            2-bit LSB
+                          </button>
                         </div>
                       </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {adaptiveEdgeMode
+                          ? 'Adaptive Edge mode concentrates bits into high-texture edges first so smooth areas keep natural Pairs-of-Values variance.'
+                          : 'Sequential LSB writes top-to-bottom; 2-bit LSB doubles capacity at slightly higher pixel distortion.'}
+                      </p>
+
+                      {coverCapacity && (
+                        <div className="flex flex-col sm:flex-row gap-4 items-center">
+                          {coverPreviewUrl && (
+                            <img
+                              src={coverPreviewUrl}
+                              alt="Selected cover preview"
+                              referrerPolicy="no-referrer"
+                              className="w-24 h-16 object-cover rounded-lg border border-slate-200 dark:border-slate-800 shrink-0"
+                            />
+                          )}
+                          <div className="flex-1 w-full space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-medium text-slate-700 dark:text-slate-300">
+                                Cover Capacity ({coverCapacity.width}×{coverCapacity.height})
+                              </span>
+                              <span
+                                className={`font-mono tabular-nums font-semibold ${
+                                  exceedsCover
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-700 dark:text-emerald-400'
+                                }`}
+                              >
+                                {estimatedPayloadBytes.toLocaleString()} /{' '}
+                                {coverCapacity.capacityBytes.toLocaleString()} B ({capacityRatio}%)
+                              </span>
+                            </div>
+                            <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${
+                                  exceedsCover ? 'bg-rose-600' : 'bg-blue-600'
+                                }`}
+                                style={{ width: `${capacityRatio}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {mediaType === 'audio' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Cover Audio Disguise (Lossless WAV LSB)
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Hide the ciphertext inside the lowest bits of an audio clip instead of a
+                        raw 16-bit PCM cipher sound wave.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={audioDisguiseEnabled}
+                      aria-label="Enable cover audio disguise"
+                      onClick={() => setAudioDisguiseEnabled((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        audioDisguiseEnabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          audioDisguiseEnabled ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {!audioDisguiseEnabled ? (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 text-xs text-slate-600 dark:text-slate-300">
+                      Generates an uncompressed <strong>16-bit PCM WAV</strong> file carrying your
+                      ChaCha20-whitened packet directly in audio samples. Ideal for large payloads
+                      and attachments.
+                    </div>
+                  ) : (
+                    <div className="space-y-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label
+                          htmlFor="audio-cover-upload"
+                          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <FileUp className="h-3.5 w-3.5" />
+                          <span>
+                            {audioCoverFile ? 'Change Cover Audio' : 'Upload Cover Audio'}
+                          </span>
+                        </label>
+                        <input
+                          id="audio-cover-upload"
+                          type="file"
+                          accept="audio/*"
+                          onChange={handleAudioCoverUpload}
+                          className="sr-only"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleUseSampleAudioCover}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900 whitespace-nowrap shrink-0"
+                        >
+                          <Music className="h-3.5 w-3.5" />
+                          <span>Use Sample Cover Audio</span>
+                        </button>
+
+                        <div className="flex items-center gap-1 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => setAudioBitsPerSample(1)}
+                            className={`px-2.5 py-1 rounded text-xs font-medium ${
+                              audioBitsPerSample === 1
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            1-bit LSB
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAudioBitsPerSample(2)}
+                            className={`px-2.5 py-1 rounded text-xs font-medium ${
+                              audioBitsPerSample === 2
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            2-bit LSB
+                          </button>
+                        </div>
+                      </div>
+
+                      {audioCoverPreviewUrl && (
+                        <audio controls src={audioCoverPreviewUrl} className="w-full h-9" />
+                      )}
+
+                      {audioCoverCapacity && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-700 dark:text-slate-300">
+                              Audio Cover Capacity ({audioCoverCapacity.durationSec}s ·{' '}
+                              {(audioCoverCapacity.sampleRate / 1000).toFixed(1)} kHz)
+                            </span>
+                            <span
+                              className={`font-mono tabular-nums font-semibold ${
+                                exceedsAudioCover
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {estimatedPayloadBytes.toLocaleString()} /{' '}
+                              {audioCoverCapacity.capacityBytes.toLocaleString()} B (
+                              {audioCapacityRatio}%)
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                exceedsAudioCover ? 'bg-rose-600' : 'bg-blue-600'
+                              }`}
+                              style={{ width: `${audioCapacityRatio}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {mediaType === 'video' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Cover Video Disguise (MP4 / WebM Container)
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Attach the encrypted packet to your own MP4/WebM clip instead of generating
+                        an animated cipher video.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={videoDisguiseEnabled}
+                      aria-label="Enable cover video disguise"
+                      onClick={() => setVideoDisguiseEnabled((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        videoDisguiseEnabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          videoDisguiseEnabled ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {!videoDisguiseEnabled ? (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 text-xs text-slate-600 dark:text-slate-300">
+                      Generates a playable animated <strong>WebM cipher video</strong> in your
+                      browser and appends your ChaCha20-whitened packet inside an EBML{' '}
+                      <code className="font-mono">Void</code> container element.
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label
+                          htmlFor="video-cover-upload"
+                          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <FileUp className="h-3.5 w-3.5" />
+                          <span>
+                            {videoCoverFile ? 'Change Cover Video' : 'Upload MP4 / WebM Cover'}
+                          </span>
+                        </label>
+                        <input
+                          id="video-cover-upload"
+                          type="file"
+                          accept="video/mp4,video/webm,.mp4,.webm"
+                          onChange={handleVideoCoverUpload}
+                          className="sr-only"
+                        />
+                        {videoCoverFile && (
+                          <span className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                            {videoCoverFile.name} ({(videoCoverFile.size / 1024).toFixed(1)} KB)
+                          </span>
+                        )}
+                      </div>
+                      {videoCoverPreviewUrl && (
+                        <video
+                          controls
+                          muted
+                          playsInline
+                          src={videoCoverPreviewUrl}
+                          className="w-full max-h-40 rounded-lg bg-black"
+                        />
+                      )}
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Embeds a whitened <code className="font-mono">uuid</code> box (MP4) or{' '}
+                        <code className="font-mono">Void</code> box (WebM) without altering video or
+                        audio playback tracks (max 4.5 MB).
+                      </p>
                     </div>
                   )}
                 </div>
@@ -1093,35 +1532,76 @@ export function ComposeWizard({
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
               >
                 <Lock className="h-4 w-4" />
-                <span>{encrypting ? 'Encrypting in Browser...' : 'Encrypt & Encode PNG'}</span>
+                <span>
+                  {encrypting
+                    ? 'Encrypting in Browser...'
+                    : mediaType === 'image'
+                      ? 'Encrypt & Encode PNG'
+                      : mediaType === 'audio'
+                        ? 'Encrypt & Encode WAV'
+                        : 'Encrypt & Encode Video'}
+                </span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* STEP 3: GET IMAGE */}
+      {/* STEP 3: GET CONTAINER */}
       {step === 3 && result && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col items-center gap-4">
             <div className="w-full flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span className="font-semibold text-slate-900 dark:text-slate-100">
-                Generated Lossless PNG
+                {result.mediaType === 'image'
+                  ? 'Generated Lossless PNG'
+                  : result.mediaType === 'audio'
+                    ? 'Generated Lossless WAV'
+                    : `Generated Encrypted ${result.fileExtension.toUpperCase()}`}
               </span>
               <span className="font-mono tabular-nums">
-                {result.width}×{result.height} · {(result.blob.size / 1024).toFixed(1)} KB
+                {result.width && result.height ? `${result.width}×${result.height} · ` : ''}
+                {(result.blob.size / 1024).toFixed(1)} KB
               </span>
             </div>
 
-            <div className="w-full aspect-square max-h-72 rounded-lg bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden p-2">
-              <img
-                src={result.dataUrl}
-                alt="Encrypted CipherPix PNG output"
-                referrerPolicy="no-referrer"
-                className="max-h-full max-w-full object-contain rounded"
-                style={{ imageRendering: result.carrier === 'noise' ? 'pixelated' : 'auto' }}
-              />
-            </div>
+            {result.mediaType === 'image' && (
+              <div className="w-full aspect-square max-h-72 rounded-lg bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden p-2">
+                <img
+                  src={result.dataUrl}
+                  alt="Encrypted CipherPix PNG output"
+                  referrerPolicy="no-referrer"
+                  className="max-h-full max-w-full object-contain rounded"
+                  style={{ imageRendering: result.carrier === 'noise' ? 'pixelated' : 'auto' }}
+                />
+              </div>
+            )}
+
+            {result.mediaType === 'audio' && (
+              <div className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 p-5 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <Music className="h-4 w-4 text-blue-600" />
+                  <span>
+                    {result.carrier === 'audio-pcm'
+                      ? '16-bit PCM Cipher Audio Stream'
+                      : 'Disguised Cover Audio (WAV)'}
+                  </span>
+                </div>
+                <audio controls src={result.dataUrl} className="w-full" />
+              </div>
+            )}
+
+            {result.mediaType === 'video' && (
+              <div className="w-full rounded-lg bg-black flex items-center justify-center overflow-hidden">
+                <video
+                  controls
+                  muted
+                  playsInline
+                  src={result.dataUrl}
+                  className="w-full max-h-72 rounded"
+                />
+              </div>
+            )}
 
             <div className="w-full flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>
@@ -1130,7 +1610,15 @@ export function ComposeWizard({
                   ? 'RGB Cipher Noise'
                   : result.carrier === 'lsb-adaptive'
                     ? 'Disguised (Adaptive Edge LSB)'
-                    : `Disguised (${result.carrier})`}
+                    : result.carrier === 'audio-pcm'
+                      ? 'Lossless PCM WAV'
+                      : result.carrier.startsWith('audio-lsb')
+                        ? `Cover Audio (${result.carrier})`
+                        : result.carrier === 'video-mp4'
+                          ? 'MP4 Container Box'
+                          : result.carrier === 'video-webm'
+                            ? 'WebM EBML Void'
+                            : `Disguised (${result.carrier})`}
               </span>
               <span className="font-mono tabular-nums">
                 Packet: {result.packetBytesLength.toLocaleString()} B
@@ -1169,6 +1657,32 @@ export function ComposeWizard({
                 </p>
               </div>
             )}
+
+            {result.audioAnalysis && (
+              <div className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1 text-xs">
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                  <span>
+                    {(result.audioAnalysis.sampleRate / 1000).toFixed(1)} kHz ·{' '}
+                    {result.audioAnalysis.channels === 2 ? 'Stereo' : 'Mono'} ·{' '}
+                    {result.audioAnalysis.durationSec}s
+                  </span>
+                  {result.audioAnalysis.snrDb !== null && (
+                    <span>SNR: {result.audioAnalysis.snrDb} dB</span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {result.audioAnalysis.summary}
+                </p>
+              </div>
+            )}
+
+            {result.videoAnalysis && (
+              <div className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1 text-xs">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {result.videoAnalysis.summary}
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-7 space-y-5">
@@ -1176,10 +1690,20 @@ export function ComposeWizard({
             <div className="rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex items-start gap-3">
               <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <div className="text-xs leading-relaxed text-amber-900 dark:text-amber-200 space-y-1">
-                <p className="font-semibold">Do not send as a compressed photo</p>
+                <p className="font-semibold">
+                  {result.mediaType === 'image'
+                    ? 'Do not send as a compressed photo'
+                    : result.mediaType === 'audio'
+                      ? 'Do not convert to MP3 or voice notes'
+                      : 'Do not send via social video transcoding'}
+                </p>
                 <p>
-                  WhatsApp, Instagram, Messenger, and MMS recompress images into lossy JPEGs and
-                  destroy the encrypted pixel values. Always send this PNG as a{' '}
+                  {result.mediaType === 'image'
+                    ? 'WhatsApp, Instagram, Messenger, and MMS recompress images into lossy JPEGs and destroy the encrypted pixel values.'
+                    : result.mediaType === 'audio'
+                      ? 'Voice-note recorders and messengers re-encode audio into Opus/AAC/MP3 and destroy 16-bit PCM sample LSBs.'
+                      : 'Messaging apps re-encode videos into new streams and strip custom MP4 uuid / WebM Void metadata boxes.'}{' '}
+                  Always send this {result.fileExtension.toUpperCase()} as a{' '}
                   <strong>File / Document</strong>, email attachment, or share via a{' '}
                   <strong>CipherPix Secure Link</strong> below.
                 </p>
@@ -1189,7 +1713,12 @@ export function ComposeWizard({
             {/* Delivery Actions */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Deliver Encrypted Image
+                Deliver Encrypted{' '}
+                {result.mediaType === 'image'
+                  ? 'Image'
+                  : result.mediaType === 'audio'
+                    ? 'Audio'
+                    : 'Video'}
               </h2>
 
               <div className="flex flex-wrap gap-3">
@@ -1199,7 +1728,14 @@ export function ComposeWizard({
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                 >
                   <Download className="h-4 w-4" />
-                  <span>Download Lossless PNG</span>
+                  <span>
+                    Download{' '}
+                    {result.mediaType === 'image'
+                      ? 'Lossless PNG'
+                      : result.mediaType === 'audio'
+                        ? 'Lossless WAV'
+                        : `${result.fileExtension.toUpperCase()} Video`}
+                  </span>
                 </button>
 
                 <button

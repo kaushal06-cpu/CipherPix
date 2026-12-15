@@ -19,8 +19,8 @@ export function HowItWorksPanel() {
           How CipherPix Works & Threat Model
         </h1>
         <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-          Security comes from real browser cryptography — the PNG image is strictly a lossless
-          transport container.
+          Security comes from real browser cryptography — PNG images, WAV audio, and MP4/WebM videos
+          are strictly lossless transport containers.
         </p>
       </div>
 
@@ -38,14 +38,14 @@ export function HowItWorksPanel() {
               'Ciphertext, 16-byte AES-GCM authentication tag (cryptographic integrity over payload + header AAD), salt/ephemeral key, and 4-byte CRC32 (fast corruption check) are packed into a CPIX header.',
           },
           {
-            step: '03. Lossless Pixel Packing',
+            step: '03. Lossless Media Packing',
             detail:
-              'Canvas/OffscreenCanvas whitens the container with a 16-byte random nonce + ChaCha20 keystream and packs 3 bytes per RGB pixel into a lossless PNG (or Adaptive Edge-Aware 1-bit / sequential 1–2 bit LSB of a cover photo) with opaque alpha=255.',
+              'ChaCha20-whitens the packet with a 16-byte random nonce and embeds it into lossless PNG pixels (noise or Adaptive Edge LSB), 16-bit PCM WAV audio samples (direct or 1–2 bit LSB), or MP4 uuid / WebM EBML Void boxes.',
           },
           {
             step: '04. Zero-Knowledge Delivery',
             detail:
-              'Share the PNG directly as a file, deliver to a receiver inbox, or generate a one-time URL where the decryption key lives only in #fragment.',
+              'Share the PNG, WAV, or Video as an uncompressed file, deliver to a receiver inbox, or generate a one-time URL where the decryption key lives only in #fragment.',
           },
         ].map((card) => (
           <div

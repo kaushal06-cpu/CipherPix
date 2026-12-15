@@ -216,12 +216,77 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
-export function base64ToPngBlob(base64: string): Blob {
-  const clean = base64.replace(/^data:image\/png;base64,/, '');
+export type ContainerMediaType = 'image' | 'audio' | 'video';
+
+export function detectContainerMimeType(bytes: Uint8Array): {
+  mediaType: ContainerMediaType;
+  mimeType: 'image/png' | 'audio/wav' | 'video/mp4' | 'video/webm';
+} {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return { mediaType: 'image', mimeType: 'image/png' };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x41 &&
+    bytes[10] === 0x56 &&
+    bytes[11] === 0x45
+  ) {
+    return { mediaType: 'audio', mimeType: 'audio/wav' };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return { mediaType: 'video', mimeType: 'video/mp4' };
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return { mediaType: 'video', mimeType: 'video/webm' };
+  }
+  return { mediaType: 'image', mimeType: 'image/png' };
+}
+
+export function base64ToMediaBlob(base64: string): {
+  blob: Blob;
+  mediaType: ContainerMediaType;
+  mimeType: 'image/png' | 'audio/wav' | 'video/mp4' | 'video/webm';
+} {
+  const clean = base64.replace(
+    /^data:(image\/png|audio\/(wav|wave|x-wav)|video\/(mp4|webm|quicktime));base64,/,
+    '',
+  );
   const binary = atob(clean);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new Blob([bytes], { type: 'image/png' });
+  const detected = detectContainerMimeType(bytes);
+  return {
+    blob: new Blob([bytes], { type: detected.mimeType }),
+    mediaType: detected.mediaType,
+    mimeType: detected.mimeType,
+  };
+}
+
+export function base64ToPngBlob(base64: string): Blob {
+  return base64ToMediaBlob(base64).blob;
 }

@@ -298,10 +298,21 @@ export async function purgeExpiredDrops() {
   }
 }
 
+export type DropContainerType = 'image' | 'audio' | 'video';
+
+function inferContainerTypeFromKey(storageKey: string | null | undefined): DropContainerType {
+  if (!storageKey) return 'image';
+  if (storageKey.endsWith('.wav')) return 'audio';
+  if (storageKey.endsWith('.mp4') || storageKey.endsWith('.webm')) return 'video';
+  return 'image';
+}
+
 export async function createDrop(params: {
   senderUserId: number | null;
   recipientUserId: number | null;
   mode: 'receiver_key' | 'passphrase' | 'link_fragment';
+  containerType?: DropContainerType;
+  fileExt?: 'png' | 'wav' | 'mp4' | 'webm';
   disguised: boolean;
   hasAttachment: boolean;
   encryptedImageBase64: string;
@@ -315,7 +326,14 @@ export async function createDrop(params: {
     const rawBuf = Buffer.from(params.encryptedImageBase64, 'base64');
     const imageSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
     const expiresAt = new Date(Date.now() + params.expiresInHours * 3600 * 1000);
-    const imageStorageKey = `cipherpix/drops/${dropId}.png`;
+    const ext =
+      params.fileExt ??
+      (params.containerType === 'audio'
+        ? 'wav'
+        : params.containerType === 'video'
+          ? 'webm'
+          : 'png');
+    const imageStorageKey = `cipherpix/drops/${dropId}.${ext}`;
 
     const inserted = await db
       .insert(drops)
@@ -366,7 +384,7 @@ export async function createDrop(params: {
     return inserted[0];
   } catch (error) {
     console.error('Create drop failed:', error);
-    throw new Error('Failed to store encrypted image.', { cause: error });
+    throw new Error('Failed to store encrypted container.', { cause: error });
   }
 }
 
@@ -379,6 +397,7 @@ export async function listInboxDrops(recipientUserId: number) {
         mode: drops.mode,
         disguised: drops.disguised,
         hasAttachment: drops.hasAttachment,
+        imageStorageKey: drops.imageStorageKey,
         byteSize: drops.byteSize,
         burnAfterReading: drops.burnAfterReading,
         maxAttempts: drops.maxAttempts,
@@ -394,7 +413,10 @@ export async function listInboxDrops(recipientUserId: number) {
       .where(eq(drops.recipientUserId, recipientUserId))
       .orderBy(desc(drops.createdAt));
 
-    return rows;
+    return rows.map(({ imageStorageKey, ...rest }) => ({
+      ...rest,
+      containerType: inferContainerTypeFromKey(imageStorageKey),
+    }));
   } catch (error) {
     console.error('Inbox fetch failed:', error);
     throw new Error('Failed to load inbox.', { cause: error });
@@ -432,6 +454,7 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
       drop: {
         id: drop.id,
         mode: drop.mode,
+        containerType: inferContainerTypeFromKey(drop.imageStorageKey),
         disguised: drop.disguised,
         hasAttachment: drop.hasAttachment,
         encryptedImageBase64: drop.encryptedImageBase64,
@@ -447,7 +470,7 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
     };
   } catch (error) {
     console.error('Fetch drop failed:', error);
-    throw new Error('Failed to retrieve encrypted image.', { cause: error });
+    throw new Error('Failed to retrieve encrypted container.', { cause: error });
   }
 }
 

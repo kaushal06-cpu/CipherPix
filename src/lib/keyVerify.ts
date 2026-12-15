@@ -184,6 +184,200 @@ export function isValidPngBuffer(buf: Buffer): boolean {
   return inspectPngBuffer(buf).valid;
 }
 
+export type WavValidationResult =
+  | {
+      valid: true;
+      sampleRate: number;
+      channels: number;
+      bitsPerSample: number;
+      dataBytes: number;
+    }
+  | { valid: false; reason: string };
+
+export function inspectWavBuffer(buf: Buffer): WavValidationResult {
+  if (!Buffer.isBuffer(buf) || buf.length < 44) {
+    return { valid: false, reason: 'Buffer smaller than minimum valid WAV length.' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'WAVE') {
+    return { valid: false, reason: 'Invalid RIFF/WAVE signature.' };
+  }
+  const declaredRiffSize = buf.readUInt32LE(4);
+  if (8 + declaredRiffSize !== buf.length) {
+    return { valid: false, reason: 'RIFF container length mismatch or trailing bytes detected.' };
+  }
+
+  let offset = 12;
+  let audioFormat = 0;
+  let channels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let sawFmt = false;
+  let sawData = false;
+  let dataBytes = 0;
+
+  while (offset + 8 <= buf.length) {
+    const chunkId = buf.subarray(offset, offset + 4).toString('ascii');
+    if (!/^[\x20-\x7E]{4}$/.test(chunkId)) {
+      return { valid: false, reason: 'Invalid non-ASCII WAV chunk ID.' };
+    }
+    const chunkSize = buf.readUInt32LE(offset + 4);
+    const payloadStart = offset + 8;
+    const payloadEnd = payloadStart + chunkSize;
+    if (payloadEnd > buf.length) {
+      return { valid: false, reason: `Truncated WAV chunk "${chunkId}".` };
+    }
+
+    if (chunkId === 'fmt ') {
+      if (chunkSize < 16) {
+        return { valid: false, reason: 'WAV fmt chunk smaller than 16 bytes.' };
+      }
+      sawFmt = true;
+      audioFormat = buf.readUInt16LE(payloadStart);
+      channels = buf.readUInt16LE(payloadStart + 2);
+      sampleRate = buf.readUInt32LE(payloadStart + 4);
+      bitsPerSample = buf.readUInt16LE(payloadStart + 14);
+    } else if (chunkId === 'data') {
+      sawData = true;
+      dataBytes = chunkSize;
+    }
+
+    offset = payloadEnd + (chunkSize & 1);
+  }
+
+  if (offset !== buf.length) {
+    return { valid: false, reason: 'Unexpected trailing bytes in WAV container.' };
+  }
+  if (!sawFmt || !sawData || dataBytes < 2) {
+    return { valid: false, reason: 'WAV is missing required fmt or data chunks.' };
+  }
+  if (
+    (audioFormat !== 1 && audioFormat !== 0xfffe) ||
+    channels < 1 ||
+    channels > 8 ||
+    sampleRate < 8000 ||
+    sampleRate > 192000 ||
+    bitsPerSample !== 16
+  ) {
+    return { valid: false, reason: 'Audio must be uncompressed 16-bit PCM WAV.' };
+  }
+
+  return { valid: true, sampleRate, channels, bitsPerSample, dataBytes };
+}
+
+export function isValidWavBuffer(buf: Buffer): boolean {
+  return inspectWavBuffer(buf).valid;
+}
+
+function readEbmlVintServer(buf: Buffer, offset: number): { value: number; width: number; isUnknown: boolean } | null {
+  if (offset >= buf.length) return null;
+  const first = buf[offset];
+  if (first === 0) return null;
+  let width = 1;
+  let mask = 0x80;
+  while (width <= 8 && (first & mask) === 0) {
+    width++;
+    mask >>= 1;
+  }
+  if (width > 8 || offset + width > buf.length) return null;
+
+  let value = first & (mask - 1);
+  let allOnes = (first & (mask - 1)) === mask - 1;
+  for (let i = 1; i < width; i++) {
+    const b = buf[offset + i];
+    if (b !== 0xff) allOnes = false;
+    value = value * 256 + b;
+  }
+  return { value, width, isUnknown: allOnes };
+}
+
+export type VideoValidationResult =
+  | { valid: true; format: 'mp4' | 'webm'; sizeBytes: number }
+  | { valid: false; reason: string };
+
+export function inspectVideoContainerBuffer(buf: Buffer): VideoValidationResult {
+  if (!Buffer.isBuffer(buf) || buf.length < 32) {
+    return { valid: false, reason: 'Buffer smaller than minimum valid video container size.' };
+  }
+
+  // Case 1: ISO BMFF MP4 / QuickTime (.mp4)
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    let offset = 0;
+    let sawMoovOrMdat = false;
+    let boxCount = 0;
+    while (offset + 8 <= buf.length) {
+      const size32 = buf.readUInt32BE(offset);
+      const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+      if (!/^[\x20-\x7E]{4}$/.test(type)) {
+        return { valid: false, reason: 'Invalid MP4 box type.' };
+      }
+      let headerSize = 8;
+      let totalSize = size32;
+      if (size32 === 1) {
+        if (offset + 16 > buf.length) {
+          return { valid: false, reason: 'Truncated 64-bit MP4 box header.' };
+        }
+        totalSize = buf.readUInt32BE(offset + 8) * 0x100000000 + buf.readUInt32BE(offset + 12);
+        headerSize = 16;
+      } else if (size32 === 0) {
+        totalSize = buf.length - offset;
+      }
+      if (totalSize < headerSize || offset + totalSize > buf.length) {
+        return { valid: false, reason: `Malformed MP4 box "${type}" length.` };
+      }
+      if (type === 'moov' || type === 'mdat' || type === 'moof') {
+        sawMoovOrMdat = true;
+      }
+      boxCount += 1;
+      offset += totalSize;
+    }
+
+    if (offset !== buf.length || boxCount < 2 || !sawMoovOrMdat) {
+      return { valid: false, reason: 'Incomplete MP4 box chain or missing movie/media atoms.' };
+    }
+    return { valid: true, format: 'mp4', sizeBytes: buf.length };
+  }
+
+  // Case 2: EBML WebM / Matroska (.webm)
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    const ebmlSize = readEbmlVintServer(buf, 4);
+    if (!ebmlSize || ebmlSize.isUnknown) {
+      return { valid: false, reason: 'Malformed EBML header in WebM file.' };
+    }
+    const headerStart = 4 + ebmlSize.width;
+    const segOffset = headerStart + ebmlSize.value;
+    if (segOffset + 6 > buf.length) {
+      return { valid: false, reason: 'Truncated WebM EBML header.' };
+    }
+    const headerSlice = buf.subarray(headerStart, segOffset).toString('latin1');
+    if (!headerSlice.includes('webm') && !headerSlice.includes('matroska')) {
+      return { valid: false, reason: 'EBML container DocType must be webm or matroska.' };
+    }
+    if (
+      buf[segOffset] !== 0x18 ||
+      buf[segOffset + 1] !== 0x53 ||
+      buf[segOffset + 2] !== 0x80 ||
+      buf[segOffset + 3] !== 0x67
+    ) {
+      return { valid: false, reason: 'Missing WebM Segment element.' };
+    }
+    const segSize = readEbmlVintServer(buf, segOffset + 4);
+    if (!segSize) {
+      return { valid: false, reason: 'Invalid WebM Segment size.' };
+    }
+    const segDataStart = segOffset + 4 + segSize.width;
+    if (!segSize.isUnknown && segDataStart + segSize.value !== buf.length) {
+      return { valid: false, reason: 'WebM Segment size does not match buffer bounds.' };
+    }
+    return { valid: true, format: 'webm', sizeBytes: buf.length };
+  }
+
+  return { valid: false, reason: 'Uploaded video must be a valid MP4 or WebM container.' };
+}
+
+export function isValidVideoContainerBuffer(buf: Buffer): boolean {
+  return inspectVideoContainerBuffer(buf).valid;
+}
+
 export function verifySpkiAndFingerprint(
   publicKeySpkiBase64: string,
   claimedFingerprint?: string,

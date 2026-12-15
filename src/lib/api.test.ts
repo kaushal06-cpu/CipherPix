@@ -165,6 +165,13 @@ function createMemoryQueries(): ServerQueries {
     async createDrop(params) {
       const id = crypto.randomBytes(12).toString('base64url');
       const rawBuf = Buffer.from(params.encryptedImageBase64, 'base64');
+      const ext =
+        params.fileExt ??
+        (params.containerType === 'audio'
+          ? 'wav'
+          : params.containerType === 'video'
+            ? 'webm'
+            : 'png');
       const created: MemDrop = {
         id,
         senderUserId: params.senderUserId,
@@ -172,7 +179,7 @@ function createMemoryQueries(): ServerQueries {
         mode: params.mode,
         disguised: params.disguised,
         hasAttachment: params.hasAttachment,
-        imageStorageKey: `cipherpix/drops/${id}.png`,
+        imageStorageKey: `cipherpix/drops/${id}.${ext}`,
         encryptedImageBase64: params.encryptedImageBase64,
         imageSha256: crypto.createHash('sha256').update(rawBuf).digest('hex'),
         receiptSha256: params.receiptSha256 ?? null,
@@ -194,6 +201,11 @@ function createMemoryQueries(): ServerQueries {
         .map((d) => ({
           id: d.id,
           mode: d.mode,
+          containerType: d.imageStorageKey.endsWith('.wav')
+            ? ('audio' as const)
+            : d.imageStorageKey.endsWith('.mp4') || d.imageStorageKey.endsWith('.webm')
+              ? ('video' as const)
+              : ('image' as const),
           disguised: d.disguised,
           hasAttachment: d.hasAttachment,
           byteSize: d.byteSize,
@@ -220,6 +232,11 @@ function createMemoryQueries(): ServerQueries {
         drop: {
           id: drop.id,
           mode: drop.mode,
+          containerType: drop.imageStorageKey.endsWith('.wav')
+            ? ('audio' as const)
+            : drop.imageStorageKey.endsWith('.mp4') || drop.imageStorageKey.endsWith('.webm')
+              ? ('video' as const)
+              : ('image' as const),
           disguised: drop.disguised,
           hasAttachment: drop.hasAttachment,
           encryptedImageBase64: drop.encryptedImageBase64,
@@ -704,6 +721,87 @@ test('End-to-end inbox drop lifecycle: receiver delivery, forged PNG rejection, 
       headers: { Authorization: 'Bearer bob-token' },
     });
     assert.equal(afterMaxAttempts.status, 410);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('API validates and stores encrypted audio (WAV) and video (WebM/MP4) drops cleanly', async () => {
+  const srv = await startTestServer();
+  try {
+    const csrfRes = await fetch(`${srv.baseUrl}/api/csrf-token`);
+    const { csrfToken } = (await csrfRes.json()) as { csrfToken: string };
+    const receiptSha256 = 'c'.repeat(64);
+
+    // Reject HTML disguised as audio or video
+    const badAudio = await fetch(`${srv.baseUrl}/api/drops`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({
+        mode: 'passphrase',
+        containerType: 'audio',
+        encryptedImageBase64: Buffer.from('<script>alert(1)</script>'.repeat(4)).toString('base64'),
+        receiptSha256,
+      }),
+    });
+    assert.equal(badAudio.status, 400);
+
+    // Valid WAV audio drop
+    const wav = Buffer.alloc(44 + 8);
+    wav.write('RIFF', 0, 'ascii');
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVE', 8, 'ascii');
+    wav.write('fmt ', 12, 'ascii');
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(44100, 24);
+    wav.writeUInt32LE(88200, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36, 'ascii');
+    wav.writeUInt32LE(8, 40);
+
+    const okAudio = await fetch(`${srv.baseUrl}/api/drops`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({
+        mode: 'passphrase',
+        containerType: 'audio',
+        encryptedImageBase64: wav.toString('base64'),
+        receiptSha256,
+      }),
+    });
+    assert.equal(okAudio.status, 201);
+    const audioBody = (await okAudio.json()) as { drop: { id: string; containerType: string } };
+    assert.equal(audioBody.drop.containerType, 'audio');
+
+    const fetchAudio = await fetch(`${srv.baseUrl}/api/drops/${audioBody.drop.id}`);
+    assert.equal(fetchAudio.status, 200);
+    const fetchedAudioBody = (await fetchAudio.json()) as { drop: { containerType: string } };
+    assert.equal(fetchedAudioBody.drop.containerType, 'audio');
+
+    // Valid WebM video drop
+    const webm = Buffer.from([
+      0x1a, 0x45, 0xdf, 0xa3, 0x8b,
+      0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+      0x42, 0x87, 0x81, 0x02,
+      0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xec, 0x82, 0x00, 0x00,
+    ]);
+    const okVideo = await fetch(`${srv.baseUrl}/api/drops`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({
+        mode: 'link_fragment',
+        containerType: 'video',
+        encryptedImageBase64: webm.toString('base64'),
+        receiptSha256,
+      }),
+    });
+    assert.equal(okVideo.status, 201);
+    const videoBody = (await okVideo.json()) as { drop: { id: string; containerType: string } };
+    assert.equal(videoBody.drop.containerType, 'video');
   } finally {
     await srv.close();
   }

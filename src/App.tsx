@@ -525,7 +525,7 @@ export default function App() {
               onClick={() => navigate('decrypt')}
               className="hover:text-slate-900 dark:hover:text-slate-100"
             >
-              Decrypt PNG
+              Decrypt Media
             </button>
           </div>
         </div>

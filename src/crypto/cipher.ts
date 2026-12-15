@@ -24,7 +24,12 @@ function getCrypto(): Crypto {
 
 export function randomBytes(length: number): Uint8Array {
   const buf = new Uint8Array(length);
-  getCrypto().getRandomValues(buf);
+  const cryptoApi = getCrypto();
+  const MAX_CHUNK = 65536;
+  for (let offset = 0; offset < length; offset += MAX_CHUNK) {
+    const slice = buf.subarray(offset, Math.min(length, offset + MAX_CHUNK));
+    cryptoApi.getRandomValues(slice);
+  }
   return buf;
 }
 

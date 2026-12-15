@@ -23,6 +23,18 @@ import {
   encodeNoisePixels,
   extractPacketFromRgbaAuto,
 } from './stego';
+import {
+  createSampleCoverWavBytes,
+  decodeWavBytesToPacket,
+  encodePacketToLsbWavBytes,
+  encodePacketToPcmWavBytes,
+  parseWavBytes,
+} from './audioCodec';
+import {
+  encodePacketIntoMp4Bytes,
+  encodePacketIntoWebmBytes,
+  extractPacketFromVideoBytesAuto,
+} from './videoCodec';
 
 test('PBKDF2 iteration count meets 600k+ security requirement', () => {
   assert.ok(PBKDF2_ITERATIONS >= 600_000);
@@ -279,4 +291,128 @@ test('Simulated social media image compression triggers ImageCorruptedError', as
     () => extractPacketFromRgbaAuto(corrupted),
     (err: unknown) => err instanceof ImageCorruptedError,
   );
+});
+
+test('Audio WAV PCM & Cover LSB round-trip, SNR quality, and corruption rejection', async () => {
+  const { packetBytes, keyBase64Url } = await encryptForLinkFragment({
+    message: 'Audio carrier secret payload via WAV PCM and LSB!',
+    createdAt: 1765800000000,
+  });
+
+  // 1. Direct 16-bit PCM WAV carrier
+  const pcmEncoded = encodePacketToPcmWavBytes(packetBytes, 44100);
+  assert.equal(pcmEncoded.carrier, 'audio-pcm');
+  // Must not expose raw CPIX magic in WAV data bytes
+  const dataSlice = pcmEncoded.wavBytes.subarray(44, 120);
+  let foundRawMagic = false;
+  for (let i = 0; i + 4 <= dataSlice.length; i++) {
+    if (
+      dataSlice[i] === 0x43 &&
+      dataSlice[i + 1] === 0x50 &&
+      dataSlice[i + 2] === 0x49 &&
+      dataSlice[i + 3] === 0x58
+    ) {
+      foundRawMagic = true;
+    }
+  }
+  assert.equal(foundRawMagic, false);
+
+  const decodedPcm = decodeWavBytesToPacket(pcmEncoded.wavBytes);
+  assert.equal(decodedPcm.carrier, 'audio-pcm');
+  const plainPcm = await decryptWithLinkFragment(decodedPcm.packetBytes, keyBase64Url);
+  assert.equal(plainPcm.message, 'Audio carrier secret payload via WAV PCM and LSB!');
+
+  // 2. Cover Audio 1-bit & 2-bit LSB steganography
+  const coverWav = createSampleCoverWavBytes(2, 44100);
+  const parsedCover = parseWavBytes(coverWav);
+  const lsbEncoded = encodePacketToLsbWavBytes(
+    parsedCover.samples,
+    parsedCover.sampleRate,
+    parsedCover.channels,
+    packetBytes,
+    1,
+  );
+  assert.equal(lsbEncoded.carrier, 'audio-lsb-1');
+  assert.ok((lsbEncoded.analysis.snrDb ?? 0) >= 80);
+
+  const parsedStego = parseWavBytes(lsbEncoded.wavBytes);
+  for (let i = 0; i < parsedCover.samples.length; i++) {
+    assert.ok(Math.abs(parsedStego.samples[i] - parsedCover.samples[i]) <= 1);
+  }
+
+  const decodedLsb = decodeWavBytesToPacket(lsbEncoded.wavBytes);
+  assert.equal(decodedLsb.carrier, 'audio-lsb-1');
+  const plainLsb = await decryptWithLinkFragment(decodedLsb.packetBytes, keyBase64Url);
+  assert.equal(plainLsb.message, 'Audio carrier secret payload via WAV PCM and LSB!');
+
+  // Simulated lossy audio corruption rejects cleanly
+  const corruptedWav = new Uint8Array(lsbEncoded.wavBytes);
+  corruptedWav[44] ^= 0xff;
+  corruptedWav[45] ^= 0xff;
+  assert.throws(
+    () => decodeWavBytesToPacket(corruptedWav),
+    (err: unknown) => err instanceof ImageCorruptedError,
+  );
+});
+
+test('Video MP4 uuid box and WebM EBML Void (unknown & fixed Segment size) round-trip cleanly', async () => {
+  const packet = await encryptWithPassphrase(
+    { message: 'Video container encrypted dispatch #99', createdAt: 1765800000000 },
+    'video-passphrase-2026',
+  );
+
+  // Minimal valid ISO BMFF MP4 (ftyp + moov + mdat)
+  const makeBox = (type: string, body: Uint8Array) => {
+    const out = new Uint8Array(8 + body.length);
+    new DataView(out.buffer).setUint32(0, out.length, false);
+    out.set([type.charCodeAt(0), type.charCodeAt(1), type.charCodeAt(2), type.charCodeAt(3)], 4);
+    out.set(body, 8);
+    return out;
+  };
+  const ftyp = makeBox('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 1]));
+  const moov = makeBox('moov', new Uint8Array(16));
+  const mdat = makeBox('mdat', new Uint8Array(32));
+  const sampleMp4 = new Uint8Array(ftyp.length + moov.length + mdat.length);
+  sampleMp4.set(ftyp, 0);
+  sampleMp4.set(moov, ftyp.length);
+  sampleMp4.set(mdat, ftyp.length + moov.length);
+
+  const mp4Encoded = encodePacketIntoMp4Bytes(sampleMp4, packet);
+  assert.equal(mp4Encoded.carrier, 'video-mp4');
+  // Original MP4 bytes remain untouched at head
+  assert.deepEqual(mp4Encoded.videoBytes.subarray(0, sampleMp4.length), sampleMp4);
+
+  const mp4Extracted = extractPacketFromVideoBytesAuto(mp4Encoded.videoBytes);
+  assert.equal(mp4Extracted.carrier, 'video-mp4');
+  const mp4Plain = await decryptWithPassphrase(mp4Extracted.packetBytes, 'video-passphrase-2026');
+  assert.equal(mp4Plain.message, 'Video container encrypted dispatch #99');
+
+  // Minimal WebM with unknown-size Segment (MediaRecorder style: 0x01FFFFFFFFFFFFFF)
+  const webmUnknownSeg = new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 0x8b, // EBML header (11 bytes payload)
+    0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d, // DocType = "webm"
+    0x42, 0x87, 0x81, 0x02, // DocTypeVersion = 2
+    0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // Segment (unknown size)
+    0xec, 0x82, 0x00, 0x00, // dummy 2-byte Void
+  ]);
+  const webmEncoded1 = encodePacketIntoWebmBytes(webmUnknownSeg, packet);
+  assert.equal(webmEncoded1.carrier, 'video-webm');
+  const webmExt1 = extractPacketFromVideoBytesAuto(webmEncoded1.videoBytes);
+  assert.equal(webmExt1.carrier, 'video-webm');
+  const webmPlain1 = await decryptWithPassphrase(webmExt1.packetBytes, 'video-passphrase-2026');
+  assert.equal(webmPlain1.message, 'Video container encrypted dispatch #99');
+
+  // Minimal WebM with explicit finite Segment VINT size
+  const webmFixedSeg = new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 0x8b,
+    0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+    0x42, 0x87, 0x81, 0x02,
+    0x18, 0x53, 0x80, 0x67, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, // Segment size = 4
+    0xec, 0x82, 0x00, 0x00,
+  ]);
+  const webmEncoded2 = encodePacketIntoWebmBytes(webmFixedSeg, packet);
+  const webmExt2 = extractPacketFromVideoBytesAuto(webmEncoded2.videoBytes);
+  assert.equal(webmExt2.carrier, 'video-webm');
+  const webmPlain2 = await decryptWithPassphrase(webmExt2.packetBytes, 'video-passphrase-2026');
+  assert.equal(webmPlain2.message, 'Video container encrypted dispatch #99');
 });

@@ -13,10 +13,14 @@ import {
 } from './secrets.ts';
 import {
   inspectPngBuffer,
+  inspectVideoContainerBuffer,
+  inspectWavBuffer,
   isPrivateOrReservedIp,
   isSafeWebhookUrl,
   isValidPngBuffer,
   isValidUsername,
+  isValidVideoContainerBuffer,
+  isValidWavBuffer,
   verifySpkiAndFingerprint,
 } from './keyVerify.ts';
 import {
@@ -401,4 +405,55 @@ test('Strict username format blocks injection or empty handles', () => {
   assert.equal(isValidUsername('ab'), false);
   assert.equal(isValidUsername('alice<script>'), false);
   assert.equal(isValidUsername('alice@bad'), false);
+});
+
+test('Structural WAV and MP4/WebM validation accepts valid media and rejects forged/polyglot buffers', () => {
+  // Valid 16-bit PCM WAV
+  const wav = Buffer.alloc(44 + 8);
+  wav.write('RIFF', 0, 'ascii');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVE', 8, 'ascii');
+  wav.write('fmt ', 12, 'ascii');
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(44100, 24);
+  wav.writeUInt32LE(88200, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36, 'ascii');
+  wav.writeUInt32LE(8, 40);
+
+  assert.equal(inspectWavBuffer(wav).valid, true);
+  assert.equal(isValidWavBuffer(wav), true);
+  // Trailing polyglot payload fails RIFF length check
+  assert.equal(isValidWavBuffer(Buffer.concat([wav, Buffer.from('<script>alert(1)</script>')])), false);
+
+  // Valid MP4
+  const makeBox = (type: string, len: number) => {
+    const b = Buffer.alloc(len);
+    b.writeUInt32BE(len, 0);
+    b.write(type, 4, 'ascii');
+    return b;
+  };
+  const validMp4 = Buffer.concat([makeBox('ftyp', 16), makeBox('moov', 16), makeBox('mdat', 16)]);
+  const mp4Check = inspectVideoContainerBuffer(validMp4);
+  assert.equal(mp4Check.valid, true);
+  if (mp4Check.valid) assert.equal(mp4Check.format, 'mp4');
+  assert.equal(isValidVideoContainerBuffer(Buffer.concat([validMp4, Buffer.from('evil')])), false);
+
+  // Valid WebM
+  const validWebm = Buffer.from([
+    0x1a, 0x45, 0xdf, 0xa3, 0x8b,
+    0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+    0x42, 0x87, 0x81, 0x02,
+    0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xec, 0x82, 0x00, 0x00,
+  ]);
+  const webmCheck = inspectVideoContainerBuffer(validWebm);
+  assert.equal(webmCheck.valid, true);
+  if (webmCheck.valid) assert.equal(webmCheck.format, 'webm');
+
+  // Forged script header
+  assert.equal(isValidVideoContainerBuffer(Buffer.from('<html><script>alert(1)</script></html>')), false);
 });

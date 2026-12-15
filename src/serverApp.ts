@@ -2,7 +2,13 @@ import express, { type NextFunction, type Response } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import * as defaultQueries from './db/queries.ts';
 import { adminAuth } from './lib/firebase-admin.ts';
-import { isValidPngBuffer, isValidUsername, verifySpkiAndFingerprint } from './lib/keyVerify.ts';
+import {
+  inspectVideoContainerBuffer,
+  isValidPngBuffer,
+  isValidUsername,
+  isValidWavBuffer,
+  verifySpkiAndFingerprint,
+} from './lib/keyVerify.ts';
 import { logEvent, metrics, requestTelemetry } from './lib/monitoring.ts';
 import {
   buildTotpUri,
@@ -545,6 +551,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
     try {
       const body = req.body as {
         mode?: 'receiver_key' | 'passphrase' | 'link_fragment';
+        containerType?: 'image' | 'audio' | 'video';
         recipientHandle?: string;
         disguised?: boolean;
         hasAttachment?: boolean;
@@ -563,8 +570,14 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         return;
       }
 
+      const containerType = body.containerType ?? 'image';
+      if (!['image', 'audio', 'video'].includes(containerType)) {
+        res.status(400).json({ error: 'Invalid containerType. Must be image, audio, or video.' });
+        return;
+      }
+
       if (typeof body.encryptedImageBase64 !== 'string' || body.encryptedImageBase64.length < 32) {
-        res.status(400).json({ error: 'Missing encrypted PNG payload.' });
+        res.status(400).json({ error: 'Missing encrypted container payload.' });
         return;
       }
 
@@ -578,15 +591,36 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         return;
       }
 
-      const cleanB64 = body.encryptedImageBase64.replace(/^data:image\/png;base64,/, '');
+      const cleanB64 = body.encryptedImageBase64.replace(
+        /^data:(image\/png|audio\/(wav|wave|x-wav)|video\/(mp4|webm|quicktime));base64,/,
+        '',
+      );
       if (cleanB64.length > 7_000_000) {
-        res.status(413).json({ error: 'Encrypted PNG exceeds 5 MB limit.' });
+        res.status(413).json({ error: 'Encrypted container exceeds 5 MB limit.' });
         return;
       }
-      const decodedPng = Buffer.from(cleanB64, 'base64');
-      if (!isValidPngBuffer(decodedPng)) {
-        res.status(400).json({ error: 'Uploaded payload is not a valid lossless PNG image.' });
-        return;
+      const decodedBuf = Buffer.from(cleanB64, 'base64');
+
+      let fileExt: 'png' | 'wav' | 'mp4' | 'webm' = 'png';
+      if (containerType === 'image') {
+        if (!isValidPngBuffer(decodedBuf)) {
+          res.status(400).json({ error: 'Uploaded payload is not a valid lossless PNG image.' });
+          return;
+        }
+        fileExt = 'png';
+      } else if (containerType === 'audio') {
+        if (!isValidWavBuffer(decodedBuf)) {
+          res.status(400).json({ error: 'Uploaded payload is not a valid 16-bit PCM WAV audio file.' });
+          return;
+        }
+        fileExt = 'wav';
+      } else {
+        const videoCheck = inspectVideoContainerBuffer(decodedBuf);
+        if (!videoCheck.valid) {
+          res.status(400).json({ error: videoCheck.reason });
+          return;
+        }
+        fileExt = videoCheck.format;
       }
 
       let senderUserId: number | null = null;
@@ -626,6 +660,8 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         senderUserId,
         recipientUserId,
         mode: body.mode,
+        containerType,
+        fileExt,
         disguised: Boolean(body.disguised),
         hasAttachment: Boolean(body.hasAttachment),
         encryptedImageBase64: cleanB64,
@@ -639,6 +675,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         drop: {
           id: drop.id,
           mode: drop.mode,
+          containerType,
           expiresAt: drop.expiresAt,
           burnAfterReading: drop.burnAfterReading,
           maxAttempts: drop.maxAttempts,
@@ -647,7 +684,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
         },
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Failed to store encrypted drop';
+      const msg = error instanceof Error ? error.message : 'Failed to store encrypted container';
       res.status(500).json({ error: msg });
     }
   });
