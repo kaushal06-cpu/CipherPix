@@ -11,7 +11,7 @@ try {
   runPlaywright(['open', BASE_URL]);
   runPlaywright(['resize', '1440', '900']);
 
-  // Verify end-to-end compose -> encrypt -> decrypt (wrong passphrase rejection + right passphrase success + hide) -> dark mode threat model
+  // Verify end-to-end compose -> adaptive edge stego -> encrypt -> decrypt -> wrong passphrase -> right passphrase -> hide -> link fragment -> How It Works
   runPlaywright([
     'run-code',
     `async page => {
@@ -20,13 +20,22 @@ try {
         if (msg.type() === 'error') errors.push(msg.text());
       });
 
-      const secretText = 'UI E2E Test Payload - Verification Token #42';
+      const secretText = 'UI E2E Test Payload - Adaptive Stego & Crypto #42';
       await page.getByPlaceholder('Write the message you want encrypted inside a lossless PNG...').fill(secretText);
       await page.getByRole('button', { name: /Choose Security/i }).click();
       await page.getByRole('button', { name: 'Passphrase', exact: true }).click();
       await page.getByPlaceholder('Enter a strong passphrase to share separately...').fill('correct-ui-test-passphrase-2026');
+
+      // Enable Cover Photo Disguise with Adaptive Edge mode and sample twilight cover
+      await page.getByRole('switch', { name: /Enable cover photo disguise/i }).click();
+      await page.getByRole('button', { name: /Use Sample Cover/i }).click();
+      await page.getByText(/Cover Capacity/i).waitFor({ timeout: 10000 });
+      await page.getByRole('button', { name: 'Adaptive Edge', exact: true }).click();
+
       await page.getByRole('button', { name: /Encrypt & Encode PNG/i }).click();
-      await page.getByRole('button', { name: /Test in Decrypt Page/i }).waitFor({ timeout: 15000 });
+      await page.getByText(/Statistical Resistance/i).waitFor({ timeout: 15000 });
+      await page.getByText(/Disguised \\(Adaptive Edge LSB\\)/i).waitFor({ timeout: 5000 });
+
       await page.getByRole('button', { name: /Test in Decrypt Page/i }).click();
 
       // Wrong passphrase triggers AES-GCM authentication tag error

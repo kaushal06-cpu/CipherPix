@@ -31,6 +31,7 @@ import {
   encodePacketToPngBlob,
   inspectCoverCapacity,
 } from '../crypto/canvasCodec';
+import type { StegoAnalysisResult } from '../crypto/stego';
 import { authFetch, csrfFetch } from '../lib/firebase';
 import type { LocalContact } from '../lib/localVault';
 import { QrCodeCanvas } from './QrCodeCanvas';
@@ -40,7 +41,8 @@ export interface GeneratedPngResult {
   dataUrl: string;
   width: number;
   height: number;
-  carrier: 'noise' | 'lsb-1' | 'lsb-2';
+  carrier: 'noise' | 'lsb-1' | 'lsb-2' | 'lsb-adaptive';
+  stegoAnalysis?: StegoAnalysisResult;
   mode: 'receiver_key' | 'passphrase' | 'link_fragment';
   packetBytesLength: number;
   hasAttachment: boolean;
@@ -173,6 +175,7 @@ export function ComposeWizard({
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [coverPreviewUrl, setCoverPreviewUrl] = useState<string>('');
   const [bitsPerChannel, setBitsPerChannel] = useState<1 | 2>(1);
+  const [adaptiveEdgeMode, setAdaptiveEdgeMode] = useState(true);
   const [coverCapacity, setCoverCapacity] = useState<{
     width: number;
     height: number;
@@ -226,11 +229,11 @@ export function ComposeWizard({
     }
     const url = URL.createObjectURL(coverFile);
     setCoverPreviewUrl(url);
-    inspectCoverCapacity(coverFile, bitsPerChannel)
+    inspectCoverCapacity(coverFile, adaptiveEdgeMode ? 1 : bitsPerChannel)
       .then((cap) => setCoverCapacity(cap))
       .catch(() => setCoverCapacity(null));
     return () => URL.revokeObjectURL(url);
-  }, [coverFile, bitsPerChannel]);
+  }, [coverFile, bitsPerChannel, adaptiveEdgeMode]);
 
   const strength = estimatePassphraseStrength(passphrase);
   const capacityRatio =
@@ -368,6 +371,7 @@ export function ComposeWizard({
       const encoded = await encodePacketToPngBlob(packetBytes, {
         coverFile: disguiseEnabled ? coverFile : null,
         bitsPerChannel,
+        adaptive: disguiseEnabled && adaptiveEdgeMode,
       });
 
       const generated: GeneratedPngResult = {
@@ -376,6 +380,7 @@ export function ComposeWizard({
         width: encoded.width,
         height: encoded.height,
         carrier: encoded.carrier,
+        stegoAnalysis: encoded.analysis,
         mode,
         packetBytesLength: packetBytes.length,
         hasAttachment: Boolean(attachment),
@@ -915,12 +920,29 @@ export function ComposeWizard({
                       <span>Use Sample Cover</span>
                     </button>
 
-                    <div className="flex items-center gap-1 ml-auto">
+                    <div className="flex flex-wrap items-center gap-1 ml-auto">
                       <button
                         type="button"
-                        onClick={() => setBitsPerChannel(1)}
+                        onClick={() => {
+                          setAdaptiveEdgeMode(true);
+                          setBitsPerChannel(1);
+                        }}
                         className={`px-2.5 py-1 rounded text-xs font-medium ${
-                          bitsPerChannel === 1
+                          adaptiveEdgeMode
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Adaptive Edge
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdaptiveEdgeMode(false);
+                          setBitsPerChannel(1);
+                        }}
+                        className={`px-2.5 py-1 rounded text-xs font-medium ${
+                          !adaptiveEdgeMode && bitsPerChannel === 1
                             ? 'bg-blue-600 text-white'
                             : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                         }`}
@@ -929,9 +951,12 @@ export function ComposeWizard({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setBitsPerChannel(2)}
+                        onClick={() => {
+                          setAdaptiveEdgeMode(false);
+                          setBitsPerChannel(2);
+                        }}
                         className={`px-2.5 py-1 rounded text-xs font-medium ${
-                          bitsPerChannel === 2
+                          !adaptiveEdgeMode && bitsPerChannel === 2
                             ? 'bg-blue-600 text-white'
                             : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                         }`}
@@ -940,6 +965,11 @@ export function ComposeWizard({
                       </button>
                     </div>
                   </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {adaptiveEdgeMode
+                      ? 'Adaptive Edge mode concentrates bits into high-texture edges first so smooth areas keep natural Pairs-of-Values variance.'
+                      : 'Sequential LSB writes top-to-bottom; 2-bit LSB doubles capacity at slightly higher pixel distortion.'}
+                  </p>
 
                   {coverCapacity && (
                     <div className="flex flex-col sm:flex-row gap-4 items-center">
@@ -1095,12 +1125,50 @@ export function ComposeWizard({
 
             <div className="w-full flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>
-                Carrier: {result.carrier === 'noise' ? 'RGB Cipher Noise' : `Disguised (${result.carrier})`}
+                Carrier:{' '}
+                {result.carrier === 'noise'
+                  ? 'RGB Cipher Noise'
+                  : result.carrier === 'lsb-adaptive'
+                    ? 'Disguised (Adaptive Edge LSB)'
+                    : `Disguised (${result.carrier})`}
               </span>
               <span className="font-mono tabular-nums">
                 Packet: {result.packetBytesLength.toLocaleString()} B
               </span>
             </div>
+
+            {result.stegoAnalysis && (
+              <div className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    Statistical Resistance
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      result.stegoAnalysis.rating === 'High Resistance'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : result.stegoAnalysis.rating === 'Moderate'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {result.stegoAnalysis.rating}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                  {result.stegoAnalysis.psnrDb !== null && (
+                    <span>PSNR: {result.stegoAnalysis.psnrDb} dB</span>
+                  )}
+                  {result.stegoAnalysis.smoothRegionModifiedPct !== null && (
+                    <span>Smooth modified: {result.stegoAnalysis.smoothRegionModifiedPct}%</span>
+                  )}
+                  <span>Edge placement: {result.stegoAnalysis.edgePixelCoveragePct}%</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {result.stegoAnalysis.summary}
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-7 space-y-5">

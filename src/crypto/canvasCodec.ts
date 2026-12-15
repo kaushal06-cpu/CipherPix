@@ -1,11 +1,54 @@
 import {
   EncodedPixelImage,
+  StegoAnalysisResult,
+  analyzeStegoResistance,
   calculateLsbCapacityBytes,
+  encodeAdaptiveLsbPixels,
   encodeLsbPixels,
   encodeNoisePixels,
   extractPacketFromRgbaAuto,
 } from './stego';
 import type { ParsedPacket } from './packet';
+
+async function loadBitmapOrImageElement(blob: Blob): Promise<{
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => void;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: (ctx) => ctx.drawImage(bitmap, 0, 0),
+        cleanup: () => bitmap.close(),
+      };
+    } catch {
+      // Fallback for Safari/older mobile browsers where createImageBitmap rejects certain blobs
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode image in browser.'));
+      el.src = url;
+    });
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      draw: (ctx) => ctx.drawImage(img, 0, 0),
+      cleanup: () => URL.revokeObjectURL(url),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
 
 async function rgbaToPngBlob(
   rgba: Uint8ClampedArray,
@@ -15,11 +58,16 @@ async function rgbaToPngBlob(
   const imageData = new ImageData(new Uint8ClampedArray(rgba), width, height);
 
   if (typeof OffscreenCanvas !== 'undefined') {
-    const canvas = new OffscreenCanvas(width, height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('Failed to create 2D OffscreenCanvas context.');
-    ctx.putImageData(imageData, 0, 0);
-    return canvas.convertToBlob({ type: 'image/png' });
+    try {
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx && typeof canvas.convertToBlob === 'function') {
+        ctx.putImageData(imageData, 0, 0);
+        return await canvas.convertToBlob({ type: 'image/png' });
+      }
+    } catch {
+      // Fall back to standard DOM canvas (e.g., older Safari versions)
+    }
   }
 
   const canvas = document.createElement('canvas');
@@ -41,18 +89,22 @@ export async function readImageFileToRgba(fileOrBlob: Blob): Promise<{
   width: number;
   height: number;
 }> {
-  const bitmap = await createImageBitmap(fileOrBlob);
+  const source = await loadBitmapOrImageElement(fileOrBlob);
   try {
-    const width = bitmap.width;
-    const height = bitmap.height;
+    const { width, height } = source;
 
     if (typeof OffscreenCanvas !== 'undefined') {
-      const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) throw new Error('Failed to create 2D OffscreenCanvas context.');
-      ctx.drawImage(bitmap, 0, 0);
-      const data = ctx.getImageData(0, 0, width, height);
-      return { rgba: data.data, width, height };
+      try {
+        const canvas = new OffscreenCanvas(width, height);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          source.draw(ctx);
+          const data = ctx.getImageData(0, 0, width, height);
+          return { rgba: data.data, width, height };
+        }
+      } catch {
+        // Fallback to HTMLCanvasElement
+      }
     }
 
     const canvas = document.createElement('canvas');
@@ -60,11 +112,11 @@ export async function readImageFileToRgba(fileOrBlob: Blob): Promise<{
     canvas.height = height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Failed to create 2D canvas context.');
-    ctx.drawImage(bitmap, 0, 0);
+    source.draw(ctx);
     const data = ctx.getImageData(0, 0, width, height);
     return { rgba: data.data, width, height };
   } finally {
-    bitmap.close();
+    source.cleanup();
   }
 }
 
@@ -73,6 +125,7 @@ export async function encodePacketToPngBlob(
   options?: {
     coverFile?: Blob | null;
     bitsPerChannel?: 1 | 2;
+    adaptive?: boolean;
   },
 ): Promise<{
   blob: Blob;
@@ -80,17 +133,25 @@ export async function encodePacketToPngBlob(
   width: number;
   height: number;
   carrier: EncodedPixelImage['carrier'];
+  analysis?: StegoAnalysisResult;
 }> {
   let encoded: EncodedPixelImage;
+  let analysis: StegoAnalysisResult | undefined;
+
   if (options?.coverFile) {
     const cover = await readImageFileToRgba(options.coverFile);
-    encoded = encodeLsbPixels(
-      cover.rgba,
-      cover.width,
-      cover.height,
-      packetBytes,
-      options.bitsPerChannel ?? 1,
-    );
+    if (options.adaptive) {
+      encoded = encodeAdaptiveLsbPixels(cover.rgba, cover.width, cover.height, packetBytes);
+    } else {
+      encoded = encodeLsbPixels(
+        cover.rgba,
+        cover.width,
+        cover.height,
+        packetBytes,
+        options.bitsPerChannel ?? 1,
+      );
+    }
+    analysis = analyzeStegoResistance(encoded.rgba, encoded.width, encoded.height, cover.rgba);
   } else {
     encoded = encodeNoisePixels(packetBytes);
   }
@@ -103,6 +164,7 @@ export async function encodePacketToPngBlob(
     width: encoded.width,
     height: encoded.height,
     carrier: encoded.carrier,
+    ...(analysis ? { analysis } : {}),
   };
 }
 
@@ -110,28 +172,28 @@ export async function inspectCoverCapacity(
   coverFile: Blob,
   bitsPerChannel: 1 | 2 = 1,
 ): Promise<{ width: number; height: number; capacityBytes: number }> {
-  const bitmap = await createImageBitmap(coverFile);
+  const source = await loadBitmapOrImageElement(coverFile);
   try {
     const capacityBytes = calculateLsbCapacityBytes(
-      bitmap.width,
-      bitmap.height,
+      source.width,
+      source.height,
       bitsPerChannel,
     );
-    return { width: bitmap.width, height: bitmap.height, capacityBytes };
+    return { width: source.width, height: source.height, capacityBytes };
   } finally {
-    bitmap.close();
+    source.cleanup();
   }
 }
 
 export async function decodePngBlobToPacket(fileOrBlob: Blob): Promise<{
   packetBytes: Uint8Array;
   parsed: ParsedPacket;
-  carrier: 'noise' | 'lsb-1' | 'lsb-2';
+  carrier: 'noise' | 'lsb-1' | 'lsb-2' | 'lsb-adaptive';
   width: number;
   height: number;
 }> {
   const { rgba, width, height } = await readImageFileToRgba(fileOrBlob);
-  const result = extractPacketFromRgbaAuto(rgba);
+  const result = extractPacketFromRgbaAuto(rgba, width, height);
   return { ...result, width, height };
 }
 

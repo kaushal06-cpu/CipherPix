@@ -73,7 +73,7 @@ export function DecryptStudio({
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('');
   const [packetBytes, setPacketBytes] = useState<Uint8Array | null>(null);
   const [parsedPacket, setParsedPacket] = useState<ParsedPacket | null>(null);
-  const [carrierType, setCarrierType] = useState<'noise' | 'lsb-1' | 'lsb-2' | null>(null);
+  const [carrierType, setCarrierType] = useState<'noise' | 'lsb-1' | 'lsb-2' | 'lsb-adaptive' | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [passphrase, setPassphrase] = useState('');

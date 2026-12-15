@@ -175,54 +175,119 @@ export async function generateIdentityKeyPair(): Promise<{
   };
 }
 
+function buildBackupAad(params: {
+  version: number;
+  algorithm: string;
+  kdf: string;
+  iterations: number;
+  publicKeySpki: string;
+  fingerprint: string;
+}): Uint8Array {
+  return new TextEncoder().encode(
+    `CipherPix-KeyBackup|${params.version}|${params.algorithm}|${params.kdf}|${params.iterations}|${params.publicKeySpki}|${params.fingerprint}`,
+  );
+}
+
 export async function wrapPrivateKeyWithPassword(
   privateKey: CryptoKey,
   publicKeySpki: string,
   password: string,
   iterations = PBKDF2_ITERATIONS,
 ): Promise<EncryptedPrivateKeyBackup> {
+  if (iterations < PBKDF2_ITERATIONS) {
+    throw new Error(`PBKDF2 iterations must be at least ${PBKDF2_ITERATIONS}.`);
+  }
   const subtle = getCrypto().subtle;
-  const pkcs8 = await subtle.exportKey('pkcs8', privateKey);
+  const pkcs8 = new Uint8Array(await subtle.exportKey('pkcs8', privateKey));
   const salt = randomBytes(16);
   const iv = randomBytes(IV_LENGTH);
-  const aesKey = await deriveAesKeyFromPassphrase(password, salt, iterations, ['encrypt']);
-  const encrypted = await subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv), tagLength: 128 },
-    aesKey,
-    pkcs8,
-  );
   const fingerprint = await computeKeyFingerprint(publicKeySpki);
-  return {
+  const aad = buildBackupAad({
     version: 1,
     algorithm: 'ECDH-P256',
     kdf: 'PBKDF2-SHA256',
     iterations,
-    salt: toBase64(salt),
-    iv: toBase64(iv),
-    wrappedKey: toBase64(new Uint8Array(encrypted)),
     publicKeySpki,
     fingerprint,
-    createdAt: new Date().toISOString(),
-  };
+  });
+  try {
+    const aesKey = await deriveAesKeyFromPassphrase(password, salt, iterations, ['encrypt']);
+    const encrypted = await subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(iv),
+        additionalData: toArrayBuffer(aad),
+        tagLength: 128,
+      },
+      aesKey,
+      toArrayBuffer(pkcs8),
+    );
+    return {
+      version: 1,
+      algorithm: 'ECDH-P256',
+      kdf: 'PBKDF2-SHA256',
+      iterations,
+      salt: toBase64(salt),
+      iv: toBase64(iv),
+      wrappedKey: toBase64(new Uint8Array(encrypted)),
+      publicKeySpki,
+      fingerprint,
+      createdAt: new Date().toISOString(),
+    };
+  } finally {
+    pkcs8.fill(0);
+  }
 }
 
 export async function unwrapPrivateKeyWithPassword(
   backup: EncryptedPrivateKeyBackup,
   password: string,
 ): Promise<{ privateKey: CryptoKey; publicKeySpki: string; fingerprint: string }> {
+  if (
+    backup.version !== 1 ||
+    backup.algorithm !== 'ECDH-P256' ||
+    backup.kdf !== 'PBKDF2-SHA256'
+  ) {
+    throw new DecryptionFailedError('Unsupported or tampered key backup format.');
+  }
+  if (!Number.isInteger(backup.iterations) || backup.iterations < PBKDF2_ITERATIONS) {
+    throw new DecryptionFailedError(
+      `Key backup iteration count below required ${PBKDF2_ITERATIONS} minimum.`,
+    );
+  }
+
+  const canonicalFingerprint = await computeKeyFingerprint(backup.publicKeySpki);
+  if (canonicalFingerprint !== backup.fingerprint) {
+    throw new DecryptionFailedError('Key backup fingerprint does not match its public key.');
+  }
+
   const subtle = getCrypto().subtle;
   const salt = fromBase64(backup.salt);
   const iv = fromBase64(backup.iv);
   const wrapped = fromBase64(backup.wrappedKey);
+  const aad = buildBackupAad({
+    version: backup.version,
+    algorithm: backup.algorithm,
+    kdf: backup.kdf,
+    iterations: backup.iterations,
+    publicKeySpki: backup.publicKeySpki,
+    fingerprint: backup.fingerprint,
+  });
+
   const aesKey = await deriveAesKeyFromPassphrase(
     password,
     salt,
-    backup.iterations || PBKDF2_ITERATIONS,
+    backup.iterations,
     ['decrypt'],
   );
   try {
     const pkcs8 = await subtle.decrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(iv), tagLength: 128 },
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(iv),
+        additionalData: toArrayBuffer(aad),
+        tagLength: 128,
+      },
       aesKey,
       toArrayBuffer(wrapped),
     );
@@ -233,12 +298,31 @@ export async function unwrapPrivateKeyWithPassword(
       true,
       ['deriveBits'],
     );
+    // Verify unwrapped private key public point (x, y) matches backup.publicKeySpki
+    const privJwk = await subtle.exportKey('jwk', privateKey);
+    const pubKey = await subtle.importKey(
+      'spki',
+      toArrayBuffer(fromBase64(backup.publicKeySpki)),
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      [],
+    );
+    const pubJwk = await subtle.exportKey('jwk', pubKey);
+    if (
+      privJwk.kty !== 'EC' ||
+      privJwk.crv !== 'P-256' ||
+      privJwk.x !== pubJwk.x ||
+      privJwk.y !== pubJwk.y
+    ) {
+      throw new Error('Public/private key mismatch in backup.');
+    }
     return {
       privateKey,
       publicKeySpki: backup.publicKeySpki,
       fingerprint: backup.fingerprint,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof DecryptionFailedError) throw err;
     throw new DecryptionFailedError('Incorrect vault password — unable to unlock private key.');
   }
 }
@@ -422,6 +506,9 @@ export async function decryptWithReceiverKey(
       'This image was not encrypted with Receiver Key (ECDH). Try Passphrase or Link Key mode.',
     );
   }
+  if (parsed.salt.length !== 65 || parsed.salt[0] !== 0x04) {
+    throw new DecryptionFailedError('Invalid sender ephemeral public key format in packet.');
+  }
   const subtle = getCrypto().subtle;
   let ephemeralPub: CryptoKey;
   try {
@@ -478,6 +565,8 @@ export async function encryptForLinkFragment(
   const aesKey = await subtle.importKey('raw', toArrayBuffer(rawKey), 'AES-GCM', false, [
     'encrypt',
   ]);
+  const keyBase64Url = toBase64Url(rawKey);
+  rawKey.fill(0);
   const iv = randomBytes(IV_LENGTH);
   const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
   const salt = new Uint8Array(0);
@@ -510,7 +599,7 @@ export async function encryptForLinkFragment(
       ciphertext,
       authTag,
     }),
-    keyBase64Url: toBase64Url(rawKey),
+    keyBase64Url,
   };
 }
 
@@ -524,12 +613,14 @@ export async function decryptWithLinkFragment(
   }
   const rawKey = fromBase64Url(keyBase64Url.trim());
   if (rawKey.length !== 32) {
+    rawKey.fill(0);
     throw new DecryptionFailedError('Invalid link decryption key length.');
   }
   const subtle = getCrypto().subtle;
   const aesKey = await subtle.importKey('raw', toArrayBuffer(rawKey), 'AES-GCM', false, [
     'decrypt',
   ]);
+  rawKey.fill(0);
   const aad = buildPacketAad({
     version: parsed.version,
     mode: parsed.mode,

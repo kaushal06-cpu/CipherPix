@@ -1,8 +1,19 @@
 import crypto from 'node:crypto';
 import { and, desc, eq, gt, isNull, lt, ne, or, sql } from 'drizzle-orm';
-import { isSafeWebhookUrl, isValidUsername } from '../lib/keyVerify.ts';
+import { isValidUsername } from '../lib/keyVerify.ts';
+import { recordMetric } from '../lib/monitoring.ts';
+import { dispatchSafeWebhook } from '../lib/webhook.ts';
 import { db } from './index.ts';
 import { auditLogs, contacts, drops, notifications, users } from './schema.ts';
+
+export async function checkDatabaseReady(): Promise<boolean> {
+  try {
+    await db.execute(sql`SELECT 1`);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function deriveDefaultUsername(email: string, uid: string): string {
   const localPart = email.split('@')[0] || 'cipher';
@@ -268,26 +279,12 @@ export async function deleteContact(ownerUserId: number, contactId: number) {
 async function dispatchMetadataWebhook(dropId: string, recipientUserId: number) {
   const webhookUrl = process.env['NOTIFICATION_WEBHOOK_URL'];
   if (!webhookUrl) return;
-  const isDev = process.env['NODE_ENV'] !== 'production';
-  if (!isSafeWebhookUrl(webhookUrl, isDev)) {
-    console.warn('Blocked unsafe NOTIFICATION_WEBHOOK_URL target.');
-    return;
-  }
-  try {
-    await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(3000),
-      body: JSON.stringify({
-        event: 'new_encrypted_image',
-        dropId,
-        recipientUserId,
-        timestamp: new Date().toISOString(),
-      }),
-    });
-  } catch {
-    // Non-fatal metadata notification failure
-  }
+  await dispatchSafeWebhook(webhookUrl, {
+    event: 'new_encrypted_image',
+    dropId,
+    recipientUserId,
+    timestamp: new Date().toISOString(),
+  });
 }
 
 export async function purgeExpiredDrops() {
@@ -342,6 +339,7 @@ export async function createDrop(params: {
       })
       .returning();
 
+    recordMetric('dropsCreated');
     await db.insert(auditLogs).values({
       userId: params.senderUserId,
       dropId,
@@ -503,6 +501,9 @@ export async function recordDropAttempt(params: {
         return { status: 'invalid_proof' };
       }
 
+      if (row.status === 'burned') {
+        recordMetric('dropsBurned');
+      }
       await db.insert(auditLogs).values({
         userId: requesterUserId ?? null,
         dropId,
@@ -541,6 +542,9 @@ export async function recordDropAttempt(params: {
       return { status: 'not_found' };
     }
 
+    if (row.status === 'burned') {
+      recordMetric('dropsBurned');
+    }
     await db.insert(auditLogs).values({
       userId: requesterUserId,
       dropId,

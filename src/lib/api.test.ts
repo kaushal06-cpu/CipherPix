@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
 import { setSecretForTesting } from './secrets.ts';
 import { createServerApp, type ServerQueries } from '../serverApp.ts';
 
@@ -279,12 +280,48 @@ function createMemoryQueries(): ServerQueries {
   };
 }
 
-function makeDummyPngBase64(): string {
-  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  return Buffer.concat([pngHeader, Buffer.alloc(64, 1)]).toString('base64');
+function crc32Bytes(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
 }
 
-async function startTestServer(opts?: { generalMax?: number; totpMax?: number; trustProxy?: number | boolean }) {
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32Bytes(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function makeDummyPngBase64(): string {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const idat = zlib.deflateSync(Buffer.alloc(5, 0));
+  return Buffer.concat([
+    sig,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64');
+}
+
+async function startTestServer(opts?: {
+  generalMax?: number;
+  totpMax?: number;
+  trustProxy?: number | boolean;
+  checkDbReady?: () => Promise<boolean>;
+}) {
   setSecretForTesting('CSRF_SECRET', 'api-integration-test-csrf-secret-32-chars-min');
   setSecretForTesting('TOTP_ENCRYPTION_KEY', 'api-integration-test-totp-secret-32-chars-min');
 
@@ -303,6 +340,7 @@ async function startTestServer(opts?: { generalMax?: number; totpMax?: number; t
 
   const app = createServerApp({
     queries: createMemoryQueries(),
+    checkDbReady: opts?.checkDbReady ?? (async () => true),
     rateLimitStore,
     trustProxy: opts?.trustProxy ?? 1,
     rateLimits: {
@@ -526,6 +564,146 @@ test('2FA enforcement blocks protected routes until verified and requires TOTP c
       headers: { Authorization: 'Bearer alice-token' },
     });
     assert.equal(inboxAfterDisable.status, 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('End-to-end inbox drop lifecycle: receiver delivery, forged PNG rejection, max-attempts burnout, and /api/health readiness', async () => {
+  const unhealthySrv = await startTestServer({ checkDbReady: async () => false });
+  try {
+    const res = await fetch(`${unhealthySrv.baseUrl}/api/health`);
+    assert.equal(res.status, 503);
+    const body = (await res.json()) as { ok: boolean; db: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.db, 'unavailable');
+  } finally {
+    await unhealthySrv.close();
+  }
+
+  const srv = await startTestServer();
+  try {
+    const csrfRes = await fetch(`${srv.baseUrl}/api/csrf-token`);
+    const { csrfToken } = (await csrfRes.json()) as { csrfToken: string };
+
+    // Initialize Alice & Bob profiles and publish Bob's EC P-256 SPKI key
+    const bobMe = await fetch(`${srv.baseUrl}/api/me`, {
+      headers: { Authorization: 'Bearer bob-token' },
+    });
+    assert.equal(bobMe.status, 200);
+    const bobData = (await bobMe.json()) as { user: { username: string } };
+
+    const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const spkiB64 = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+    const pubKeyRes = await fetch(`${srv.baseUrl}/api/me/public-key`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer bob-token',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({ publicKeySpki: spkiB64 }),
+    });
+    assert.equal(pubKeyRes.status, 200);
+
+    // Reject forged PNG header containing non-PNG bytes
+    const forgedPngB64 = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from('<script>alert(1)</script>'.repeat(4)),
+    ]).toString('base64');
+    const badPngRes = await fetch(`${srv.baseUrl}/api/drops`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer alice-token',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({
+        mode: 'receiver_key',
+        recipientHandle: bobData.user.username,
+        encryptedImageBase64: forgedPngB64,
+        receiptSha256: 'a'.repeat(64),
+        maxAttempts: 2,
+      }),
+    });
+    assert.equal(badPngRes.status, 400);
+
+    // Alice sends a genuine encrypted drop to Bob's inbox with maxAttempts=2
+    const sendRes = await fetch(`${srv.baseUrl}/api/drops`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer alice-token',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({
+        mode: 'receiver_key',
+        recipientHandle: bobData.user.username,
+        encryptedImageBase64: makeDummyPngBase64(),
+        receiptSha256: 'b'.repeat(64),
+        burnAfterReading: false,
+        maxAttempts: 2,
+        expiresInHours: 1,
+      }),
+    });
+    assert.equal(sendRes.status, 201);
+    const { drop } = (await sendRes.json()) as { drop: { id: string } };
+
+    // Bob lists inbox and fetches drop with signed attemptNonce
+    const inboxRes = await fetch(`${srv.baseUrl}/api/inbox`, {
+      headers: { Authorization: 'Bearer bob-token' },
+    });
+    assert.equal(inboxRes.status, 200);
+    const inboxData = (await inboxRes.json()) as { drops: Array<{ id: string }> };
+    assert.equal(inboxData.drops.length, 1);
+    assert.equal(inboxData.drops[0].id, drop.id);
+
+    // Unauthorized sender cannot download recipient-bound drop directly if not recipient
+    const aliceFetchRes = await fetch(`${srv.baseUrl}/api/drops/${drop.id}`, {
+      headers: { Authorization: 'Bearer alice-token' },
+    });
+    assert.equal(aliceFetchRes.status, 403);
+
+    const bobFetchRes = await fetch(`${srv.baseUrl}/api/drops/${drop.id}`, {
+      headers: { Authorization: 'Bearer bob-token' },
+    });
+    assert.equal(bobFetchRes.status, 200);
+    const bobDrop = (await bobFetchRes.json()) as { drop: { attemptNonce?: string } };
+    assert.ok(bobDrop.drop.attemptNonce);
+
+    // Two failed decrypt attempts from Bob burn the drop on attempt 2
+    const fail1 = await fetch(`${srv.baseUrl}/api/drops/${drop.id}/attempt`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer bob-token',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({ attemptNonce: bobDrop.drop.attemptNonce }),
+    });
+    assert.equal(fail1.status, 200);
+    const fail1Data = (await fail1.json()) as { status: string; attemptsUsed: number; attemptNonce?: string };
+    assert.equal(fail1Data.attemptsUsed, 1);
+    assert.ok(fail1Data.attemptNonce);
+
+    const fail2 = await fetch(`${srv.baseUrl}/api/drops/${drop.id}/attempt`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer bob-token',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({ attemptNonce: fail1Data.attemptNonce }),
+    });
+    assert.equal(fail2.status, 200);
+    const fail2Data = (await fail2.json()) as { status: string; attemptsUsed: number };
+    assert.equal(fail2Data.status, 'burned');
+    assert.equal(fail2Data.attemptsUsed, 2);
+
+    const afterMaxAttempts = await fetch(`${srv.baseUrl}/api/drops/${drop.id}`, {
+      headers: { Authorization: 'Bearer bob-token' },
+    });
+    assert.equal(afterMaxAttempts.status, 410);
   } finally {
     await srv.close();
   }

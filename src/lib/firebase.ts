@@ -13,34 +13,14 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
-const TOTP_SESSION_STORAGE_KEY = 'cipherpix_2fa_session_token';
 let memoryTotpToken: string | null = null;
 
 export function getTotpSessionToken(): string | null {
-  if (memoryTotpToken) return memoryTotpToken;
-  try {
-    const stored = sessionStorage.getItem(TOTP_SESSION_STORAGE_KEY);
-    if (stored) {
-      memoryTotpToken = stored;
-      return stored;
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return null;
+  return memoryTotpToken;
 }
 
 export function setTotpSessionToken(token: string | null): void {
   memoryTotpToken = token;
-  try {
-    if (token) {
-      sessionStorage.setItem(TOTP_SESSION_STORAGE_KEY, token);
-    } else {
-      sessionStorage.removeItem(TOTP_SESSION_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors
-  }
 }
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);

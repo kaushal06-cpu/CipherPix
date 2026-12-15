@@ -3,6 +3,7 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import * as defaultQueries from './db/queries.ts';
 import { adminAuth } from './lib/firebase-admin.ts';
 import { isValidPngBuffer, isValidUsername, verifySpkiAndFingerprint } from './lib/keyVerify.ts';
+import { logEvent, metrics, requestTelemetry } from './lib/monitoring.ts';
 import {
   buildTotpUri,
   decryptTotpSecret,
@@ -47,6 +48,7 @@ export type ServerQueries = Pick<
 
 export interface CreateServerAppOptions {
   queries?: ServerQueries;
+  checkDbReady?: () => Promise<boolean>;
   verifyToken?: (idToken: string) => Promise<DecodedIdToken>;
   rateLimitStore?: RateLimitStoreFn;
   trustProxy?: number | boolean;
@@ -59,11 +61,13 @@ export interface CreateServerAppOptions {
 
 export function createServerApp(options: CreateServerAppOptions = {}) {
   const queries = options.queries ?? defaultQueries;
+  const checkDbReady = options.checkDbReady ?? defaultQueries.checkDatabaseReady;
   const verifyToken = options.verifyToken ?? ((idToken: string) => adminAuth.verifyIdToken(idToken));
 
   const app = express();
   app.set('trust proxy', options.trustProxy ?? 1);
   app.use(securityHeaders);
+  app.use(requestTelemetry);
   app.use(express.json({ limit: '6mb' }));
 
   const requireAuth = async (
@@ -196,8 +200,23 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
 
   app.use('/api', csrfProtection);
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+  app.get('/api/health', async (_req, res) => {
+    const dbReady = await checkDbReady();
+    const uptimeSeconds = Math.floor((Date.now() - metrics.startedAt) / 1000);
+    const payload = {
+      ok: dbReady,
+      db: dbReady ? 'ok' : 'unavailable',
+      rateLimiterBackend: process.env['REDIS_URL']?.trim() ? 'redis' : 'postgresql',
+      uptimeSeconds,
+      metrics: {
+        requestsTotal: metrics.requestsTotal,
+        errors5xx: metrics.errors5xx,
+        rateLimitedTotal: metrics.rateLimitedTotal,
+        dropsCreated: metrics.dropsCreated,
+        dropsBurned: metrics.dropsBurned,
+      },
+    };
+    res.status(dbReady ? 200 : 503).json(payload);
   });
 
   app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
@@ -829,6 +848,25 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Failed to delete drop';
         res.status(500).json({ error: msg });
+      }
+    },
+  );
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      const message = err instanceof Error ? err.message : 'Unexpected server error';
+      logEvent('error', 'unhandled_api_error', {
+        path: req.path,
+        method: req.method,
+        error: message,
+      });
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Internal server error.' });
       }
     },
   );

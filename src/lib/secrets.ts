@@ -6,6 +6,8 @@ import { serverSecrets } from '../db/schema.ts';
 export type ManagedSecretName = 'CSRF_SECRET' | 'TOTP_ENCRYPTION_KEY';
 
 const MIN_SECRET_LENGTH = 32;
+const SEAL_PREFIX = 'enc:v1:';
+const SEAL_AAD = Buffer.from('CipherPix-ServerSecret-v1', 'utf8');
 const secretCache = new Map<ManagedSecretName, Buffer>();
 
 export function assertProductionSecretConfig(env: NodeJS.ProcessEnv = process.env): void {
@@ -31,7 +33,61 @@ export function assertProductionSecretConfig(env: NodeJS.ProcessEnv = process.en
   }
 }
 
+export function deriveDevSealingKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  const explicit = env['SECRETS_MASTER_KEY']?.trim();
+  if (explicit && explicit.length >= 16) {
+    return crypto.createHash('sha256').update(`master:${explicit}`).digest();
+  }
+  const seedMaterial = [
+    env['DATABASE_URL'] || 'local-dev-db',
+    env['FIREBASE_PROJECT_ID'] || 'cipherpix-dev',
+    process.cwd(),
+  ].join('|');
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(seedMaterial, 'utf8'),
+      Buffer.from('CipherPix-DevSealSalt-v1', 'utf8'),
+      Buffer.from('CipherPix-DevSecretSeal-v1', 'utf8'),
+      32,
+    ),
+  );
+}
+
+export function sealSecretValue(plaintextHex: string, sealingKey: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', sealingKey, iv);
+  cipher.setAAD(SEAL_AAD);
+  const ct = Buffer.concat([cipher.update(plaintextHex, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${SEAL_PREFIX}${iv.toString('base64')}.${ct.toString('base64')}.${tag.toString('base64')}`;
+}
+
+export function unsealSecretValue(storedValue: string, sealingKey: Buffer): string {
+  if (!storedValue.startsWith(SEAL_PREFIX)) {
+    throw new Error('Secret value is not sealed with enc:v1 prefix.');
+  }
+  const rest = storedValue.slice(SEAL_PREFIX.length);
+  const [ivB64, ctB64, tagB64] = rest.split('.');
+  if (!ivB64 || !ctB64 || !tagB64) {
+    throw new Error('Malformed sealed secret envelope.');
+  }
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    sealingKey,
+    Buffer.from(ivB64, 'base64'),
+  );
+  decipher.setAAD(SEAL_AAD);
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+  const pt = Buffer.concat([
+    decipher.update(Buffer.from(ctB64, 'base64')),
+    decipher.final(),
+  ]);
+  return pt.toString('utf8');
+}
+
 async function loadOrPersistDevSecret(name: ManagedSecretName): Promise<Buffer> {
+  const sealingKey = deriveDevSealingKey();
   const existing = await db
     .select()
     .from(serverSecrets)
@@ -39,13 +95,25 @@ async function loadOrPersistDevSecret(name: ManagedSecretName): Promise<Buffer> 
     .limit(1);
 
   if (existing[0]?.secretHex) {
-    return crypto.createHash('sha256').update(existing[0].secretHex).digest();
+    const raw = existing[0].secretHex;
+    if (raw.startsWith(SEAL_PREFIX)) {
+      const plaintextHex = unsealSecretValue(raw, sealingKey);
+      return crypto.createHash('sha256').update(plaintextHex).digest();
+    }
+    // Transparently upgrade any legacy plaintext dev secret row to AES-256-GCM encrypted at rest
+    const sealed = sealSecretValue(raw, sealingKey);
+    await db
+      .update(serverSecrets)
+      .set({ secretHex: sealed })
+      .where(eq(serverSecrets.name, name));
+    return crypto.createHash('sha256').update(raw).digest();
   }
 
   const generatedHex = crypto.randomBytes(32).toString('hex');
+  const sealedValue = sealSecretValue(generatedHex, sealingKey);
   await db
     .insert(serverSecrets)
-    .values({ name, secretHex: generatedHex })
+    .values({ name, secretHex: sealedValue })
     .onConflictDoNothing({ target: serverSecrets.name });
 
   const persisted = await db
@@ -57,7 +125,10 @@ async function loadOrPersistDevSecret(name: ManagedSecretName): Promise<Buffer> 
   if (!persisted[0]?.secretHex) {
     throw new Error(`Failed to persist secret ${name} in PostgreSQL.`);
   }
-  return crypto.createHash('sha256').update(persisted[0].secretHex).digest();
+  const rawPersisted = persisted[0].secretHex.startsWith(SEAL_PREFIX)
+    ? unsealSecretValue(persisted[0].secretHex, sealingKey)
+    : persisted[0].secretHex;
+  return crypto.createHash('sha256').update(rawPersisted).digest();
 }
 
 export async function initializePersistentSecrets(): Promise<void> {
@@ -74,7 +145,7 @@ export async function initializePersistentSecrets(): Promise<void> {
       throw new Error(`Required production secret ${name} is not configured.`);
     }
 
-    // Non-production dev/preview: persist once in PostgreSQL so restarts preserve keys
+    // Non-production dev/preview: persist encrypted at rest in PostgreSQL so restarts preserve keys
     const durableKey = await loadOrPersistDevSecret(name);
     secretCache.set(name, durableKey);
   }

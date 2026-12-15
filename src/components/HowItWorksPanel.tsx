@@ -40,7 +40,7 @@ export function HowItWorksPanel() {
           {
             step: '03. Lossless Pixel Packing',
             detail:
-              'OffscreenCanvas whitens the container with a 16-byte random nonce + ChaCha20 keystream and encodes 3 bytes per RGB pixel into a lossless PNG (or 1–2 LSB bits of your cover photo) with opaque alpha=255.',
+              'Canvas/OffscreenCanvas whitens the container with a 16-byte random nonce + ChaCha20 keystream and packs 3 bytes per RGB pixel into a lossless PNG (or Adaptive Edge-Aware 1-bit / sequential 1–2 bit LSB of a cover photo) with opaque alpha=255.',
           },
           {
             step: '04. Zero-Knowledge Delivery',
@@ -121,7 +121,7 @@ export function HowItWorksPanel() {
               'Compromised sender or receiver devices (malware, keyloggers, malicious browser extensions, or shoulder-surfing after decryption).',
               'Social-app lossy recompression: sending via WhatsApp/Instagram as a standard "Photo" strips LSB and pixel data — always send as a File/Document or Link.',
               'Traffic analysis metadata: server audit logs still observe timestamps, drop IDs, and sender/recipient user IDs for inbox delivery.',
-              'Statistical steganalysis: LSB embedding hides payloads visually, but is not automatically resistant to statistical steganalysis (chi-square, RS, or entropy analysis).',
+              'Statistical steganalysis: adaptive edge embedding and statistical Pairs-of-Values analysis help keep smooth regions undisturbed, but LSB embedding is not automatically immune to dedicated forensic steganalysis.',
             ].map((item) => (
               <li key={item} className="flex items-start gap-2.5">
                 <XCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />

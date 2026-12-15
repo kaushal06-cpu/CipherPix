@@ -15,7 +15,10 @@ import {
 } from './cipher';
 import { DecryptionFailedError, ImageCorruptedError, crc32 } from './packet';
 import {
+  analyzeStegoResistance,
   calculateLsbCapacityBytes,
+  decodeAdaptiveLsbPixels,
+  encodeAdaptiveLsbPixels,
   encodeLsbPixels,
   encodeNoisePixels,
   extractPacketFromRgbaAuto,
@@ -68,7 +71,6 @@ test('Tampering with packet header flags with recomputed CRC32 still fails AES-G
     createdAt: 1765800000000,
   });
 
-  // Flip a header flag bit (offset 6) and recompute CRC32 to simulate a header-tampering attacker
   const tampered = new Uint8Array(packetBytes);
   tampered[6] ^= 0x02;
   const bodyEnd = tampered.length - 4;
@@ -97,7 +99,6 @@ test('Noise PNG whitens CPIX magic bytes so no deterministic header appears in l
     rgbHead2.push(img2.rgba[p * 4], img2.rgba[p * 4 + 1], img2.rgba[p * 4 + 2]);
   }
 
-  // Raw CPIX magic bytes (0x43, 0x50, 0x49, 0x58) must not appear unmasked in the leading pixels
   const hasVisibleMagic = (bytes: number[]) =>
     bytes.some(
       (b, idx) =>
@@ -108,12 +109,10 @@ test('Noise PNG whitens CPIX magic bytes so no deterministic header appears in l
     );
   assert.equal(hasVisibleMagic(rgbHead1), false);
   assert.equal(hasVisibleMagic(rgbHead2), false);
-
-  // Different carrier nonces ensure identical packets render different leading pixels
   assert.notDeepEqual(rgbHead1, rgbHead2);
 });
 
-test('Receiver-key ECDH P-256 round-trip with encrypted private key backup/restore & wrong-key rejection', async () => {
+test('Receiver-key ECDH P-256 round-trip, backup AAD & downgrade protection, and wrong-key rejection', async () => {
   const alice = await generateIdentityKeyPair();
   const mallory = await generateIdentityKeyPair();
 
@@ -127,6 +126,30 @@ test('Receiver-key ECDH P-256 round-trip with encrypted private key backup/resto
 
   await assert.rejects(
     () => unwrapPrivateKeyWithPassword(backup, 'bad-vault-password'),
+    (err: unknown) => err instanceof DecryptionFailedError,
+  );
+
+  // Tampering with iteration count (downgrade attack) must be rejected
+  await assert.rejects(
+    () =>
+      unwrapPrivateKeyWithPassword(
+        { ...backup, iterations: 10 },
+        'alice-vault-password',
+      ),
+    (err: unknown) => err instanceof DecryptionFailedError,
+  );
+
+  // Substituting publicKeySpki + matching fingerprint must fail backup AAD / point verification
+  await assert.rejects(
+    () =>
+      unwrapPrivateKeyWithPassword(
+        {
+          ...backup,
+          publicKeySpki: mallory.publicKeySpki,
+          fingerprint: mallory.fingerprint,
+        },
+        'alice-vault-password',
+      ),
     (err: unknown) => err instanceof DecryptionFailedError,
   );
 
@@ -187,11 +210,58 @@ test('LSB steganography disguise round-trip & capacity check', async () => {
     assert.ok(Math.abs(disguised.rgba[i + 2] - coverRgba[i + 2]) <= 1);
   }
 
-  const extracted = extractPacketFromRgbaAuto(disguised.rgba);
+  const extracted = extractPacketFromRgbaAuto(disguised.rgba, width, height);
   assert.equal(extracted.carrier, 'lsb-1');
 
   const decrypted = await decryptWithLinkFragment(extracted.packetBytes, keyBase64Url);
   assert.equal(decrypted.message, 'Hidden inside a harmless landscape cover photo.');
+});
+
+test('Adaptive edge-aware LSB round-trips cleanly and keeps smooth cover regions undisturbed', async () => {
+  const width = 160;
+  const height = 120;
+  const coverRgba = new Uint8ClampedArray(width * height * 4);
+
+  // Top half: smooth sky gradient; bottom half: high-contrast textured ridge pattern
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const base = (y * width + x) * 4;
+      if (y < 60) {
+        coverRgba[base] = 30;
+        coverRgba[base + 1] = 80;
+        coverRgba[base + 2] = 160;
+      } else {
+        const edge = ((x + y) & 1) === 0 ? 40 : 210;
+        coverRgba[base] = edge;
+        coverRgba[base + 1] = (edge + 30) & 0xff;
+        coverRgba[base + 2] = 255 - edge;
+      }
+      coverRgba[base + 3] = 255;
+    }
+  }
+
+  const { packetBytes, keyBase64Url } = await encryptForLinkFragment({
+    message: 'Edge-targeted adaptive payload.',
+    createdAt: 1765800000000,
+  });
+
+  const adaptive = encodeAdaptiveLsbPixels(coverRgba, width, height, packetBytes);
+  assert.equal(adaptive.carrier, 'lsb-adaptive');
+
+  const directExtracted = decodeAdaptiveLsbPixels(adaptive.rgba, width, height);
+  const autoExtracted = extractPacketFromRgbaAuto(adaptive.rgba, width, height);
+  assert.equal(autoExtracted.carrier, 'lsb-adaptive');
+
+  const decrypted = await decryptWithLinkFragment(directExtracted, keyBase64Url);
+  assert.equal(decrypted.message, 'Edge-targeted adaptive payload.');
+
+  const adaptiveAnalysis = analyzeStegoResistance(adaptive.rgba, width, height, coverRgba);
+  const seq = encodeLsbPixels(coverRgba, width, height, packetBytes, 1);
+  const seqAnalysis = analyzeStegoResistance(seq.rgba, width, height, coverRgba);
+
+  assert.equal(adaptiveAnalysis.smoothRegionModifiedPct, 0);
+  assert.ok((seqAnalysis.smoothRegionModifiedPct ?? 0) > 0);
+  assert.equal(adaptiveAnalysis.edgePixelCoveragePct, 100);
 });
 
 test('Simulated social media image compression triggers ImageCorruptedError', async () => {

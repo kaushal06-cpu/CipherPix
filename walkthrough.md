@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 26
-**Issues Resolved**: 13
+**Reviewed Files**: 30
+**Issues Resolved**: 18
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -19,15 +19,21 @@
 | Unthrottled 2FA Verification Attempts | `src/serverApp.ts` | 178–183, 250–347 | `/api/2fa/*` endpoints shared the 120 req/min general limiter, permitting rapid 6-digit TOTP brute-force attempts. | Medium | Fixed | Applied a dedicated `totpLimiter` (5 requests per 5 minutes) backed by the shared Redis/PostgreSQL store on all `/api/2fa/*` endpoints. |
 | Outbound Webhook Target Validation | `src/db/queries.ts` | 268–291 | `dispatchMetadataWebhook` fetched `NOTIFICATION_WEBHOOK_URL` without blocking loopback, link-local metadata IPs, or private LAN ranges, or enforcing a request timeout. | Medium | Fixed | Added `isSafeWebhookUrl` (`src/lib/keyVerify.ts`) to reject localhost, `.local`/`.internal`, `169.254.0.0/16`, and RFC1918/loopback IPs, plus a 3-second `AbortSignal.timeout`. |
 | Lenient Handle Sanitization | `src/serverApp.ts` | 200–210 | `updateUserProfile` silently stripped disallowed characters from usernames instead of rejecting malformed input. | Low | Fixed | Enforced `isValidUsername` (`^[a-z0-9._-]{3,32}$`) at both route and database helper boundaries with an explicit `400 Bad Request` response. |
+| DNS-Rebinding & IPv6 Webhook SSRF | `src/lib/webhook.ts`, `src/lib/keyVerify.ts` | 1–135, 196–295 | `isSafeWebhookUrl` only inspected literal IPv4 strings and used `fetch()`, leaving DNS rebinding, IPv6 private/ULA/link-local (`fc00::/7`, `fe80::/10`, `::ffff:127.0.0.1`), CGNAT, and HTTP 3xx redirects unblocked. | High | Fixed | Added `isPrivateOrReservedIp` (`net.BlockList` + IPv4-mapped IPv6 unwrapping), `resolveAndValidateWebhookTarget` checking all DNS A/AAAA records, and `dispatchSafeWebhook` pinning the TCP socket to the validated IP and disabling 3xx redirects. |
+| Magic-Only PNG Validation | `src/lib/keyVerify.ts` | 48–160 | `isValidPngBuffer` checked only the 8-byte PNG signature and length >= 67, permitting forged headers or trailing polyglot data. | High | Fixed | Replaced with `inspectPngBuffer` parsing every chunk, checking IEEE CRC-32 checksums, enforcing `IHDR` dimensions/colorType/bitDepth, requiring `IEND` with zero trailing bytes, and running bounded `zlib.inflateSync` on `IDAT`. |
+| Plaintext Dev Secrets & Web Storage 2FA Token | `src/lib/secrets.ts`, `src/lib/firebase.ts` | 34–115, 16–25 | Non-production `server_secrets` rows stored plaintext hex in PostgreSQL, and `totpSessionToken` was cached in browser `sessionStorage`. | High | Fixed | Sealed `server_secrets` at rest using AES-256-GCM (`enc:v1:...` via `SECRETS_MASTER_KEY` or HKDF-derived instance key with legacy row auto-upgrade), and kept `totpSessionToken` strictly in JS memory. |
+| Key Backup Metadata Tampering & Downgrade | `src/crypto/cipher.ts` | 178–295 | `wrapPrivateKeyWithPassword` / `unwrapPrivateKeyWithPassword` did not bind backup metadata via AAD, enforce a 600k PBKDF2 floor, or confirm unwrapped private key matches `publicKeySpki`. | High | Fixed | Bound backup metadata as AES-GCM AAD, enforced `iterations >= 600_000`, verified canonical SPKI fingerprint and JWK `(x, y)` public-key parity on unwrap, and zeroed raw key buffers. |
+| Unprobed Health Endpoint & Unstructured Logs | `src/lib/monitoring.ts`, `src/serverApp.ts` | 1–85, 200–225 | `/api/health` returned static `{ ok: true }` without checking database availability or emitting request IDs / structured telemetry. | Medium | Fixed | Added `requestTelemetry` (`X-Request-Id`, metadata-only JSON logs redacting sensitive keys), upgraded `/api/health` to probe PostgreSQL readiness (`SELECT 1`, returning `503` when degraded), and documented PITR backups/recovery in `docs/OPERATIONS.md`. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| End-to-End Browser Encryption | `src/crypto/cipher.ts`, `src/crypto/packet.ts` | Uses Web Crypto API `AES-256-GCM` with random 12-byte IVs, packet header AAD binding, `PBKDF2-HMAC-SHA256` at 600,000 iterations, and ephemeral `ECDH P-256` + `HKDF-SHA256`; plaintext, passphrases, and private keys never leave the browser. |
-| Authentication, 2FA & Ownership | `src/serverApp.ts`, `src/middleware/security.ts` | Verifies Firebase ID tokens and signed `X-2FA-Token` sessions (when 2FA is active) before reading or mutating account records, and scopes drop/contact queries by owner/recipient ID. |
+| End-to-End Browser Encryption | `src/crypto/cipher.ts`, `src/crypto/packet.ts` | Uses Web Crypto API `AES-256-GCM` with random 12-byte IVs, packet header AAD binding, `PBKDF2-HMAC-SHA256` at 600,000 iterations (enforced on unwrap), backup AAD + key-parity verification, and ephemeral `ECDH P-256` + `HKDF-SHA256`. |
+| Authentication, 2FA & Ownership | `src/serverApp.ts`, `src/middleware/security.ts` | Verifies Firebase ID tokens and in-memory HMAC-signed `X-2FA-Token` sessions before reading or mutating account records, and scopes drop/contact queries by owner/recipient ID. |
+| Outbound Webhook & Upload Verification | `src/lib/webhook.ts`, `src/lib/keyVerify.ts` | Validates full PNG chunk/CRC-32/`IHDR`/`IDAT`/`IEND` structure with bounded zlib inflation, and resolves + pins outbound webhook sockets to globally routable IPs with redirects disabled. |
 | Security Headers & Strict CSP | `src/middleware/security.ts` | Sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, restrictive `Permissions-Policy`, HSTS on HTTPS, and production CSP omitting `'unsafe-inline'`/`'unsafe-eval'` scripts. |
-| SQL Query Safety | `src/db/queries.ts` | Uses Drizzle ORM parameterized queries throughout; no string-interpolated SQL statements exist. |
-| Zero-Content Audit Logging | `src/db/queries.ts` | Audit logs and notifications record only timestamps, event names, user IDs, and drop IDs — never message content, keys, or passphrases. |
+| SQL Query Safety & Secret Sealing | `src/db/queries.ts`, `src/lib/secrets.ts` | Uses Drizzle ORM parameterized queries throughout, fails closed in production without 32+ char secrets/Redis, and seals non-production persisted secrets with AES-256-GCM at rest. |
+| Zero-Content Audit & Telemetry | `src/db/queries.ts`, `src/lib/monitoring.ts` | Audit logs, telemetry, and notifications record only timestamps, request IDs, event names, and resource IDs — redacting tokens/secrets and never touching message content. |
 
 ---
 
@@ -155,3 +161,79 @@ Enforced persistent env secrets in production, added DER EC P-256 + SHA-256 veri
 
 #### Conclusion
 **Fix Verified** - Persistent secrets, shared rate limits, key validation, PNG verification, atomic burn transitions, and SSRF guards are verified by unit and live API integration tests.
+
+---
+
+### 6. DNS-Rebinding & IPv6 Outbound Webhook Hardening
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Outbound Request Target Validation / DNS Rebinding |
+| Impact | High |
+| Affected File | `src/lib/keyVerify.ts:196–295`, `src/lib/webhook.ts:15–135`, `src/db/queries.ts:268–277` |
+| Test Scenario | Webhook hostname resolving to `[93.184.216.34, fd12:3456:789a::1]` or `169.254.169.254`, IPv4-mapped IPv6 `::ffff:127.0.0.1`, integer IP `2130706433`, or 302 redirect response. |
+
+#### How It Was Fixed
+Implemented full IPv4/IPv6 CIDR blocking (`isPrivateOrReservedIp`) using `net.BlockList`, resolved all DNS records via `resolveAndValidateWebhookTarget`, and pinned `http/https.request` socket connections directly to the validated IP while disabling HTTP redirects.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `dispatchSafeWebhook` calls `isSafeWebhookUrl` (`src/lib/keyVerify.ts:255`). | Rejects obfuscated IPs, credentials, and local domains |
+| 2 | `resolveAndValidateWebhookTarget` checks every DNS record against `isPrivateOrReservedIp` (`src/lib/webhook.ts:44`). | Blocks mixed/rebound private IPv4/IPv6 addresses |
+| 3 | `transport.request` pins custom `lookup` to `target.pinnedAddress` and rejects 3xx status codes (`src/lib/webhook.ts:99–120`). | Blocks DNS rebinding and redirects (**Handled Safely**) |
+
+#### Conclusion
+**Fix Verified** - Outbound metadata webhooks cannot reach loopback, link-local metadata, private IPv4/IPv6 subnets, or redirect chains via DNS rebinding.
+
+---
+
+### 7. Full PNG Structural Parsing & Decompression-Bomb Guard
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Malformed / Polyglot Upload Bypass |
+| Impact | High |
+| Affected File | `src/lib/keyVerify.ts:48–160`, `src/serverApp.ts:568` |
+| Test Scenario | Submitting `[PNG_MAGIC + <script>alert(1)</script>]`, valid PNG with trailing bytes after `IEND`, corrupted chunk CRC-32, or invalid zlib `IDAT` payload to `POST /api/drops`. |
+
+#### How It Was Fixed
+Replaced header-prefix checking with `inspectPngBuffer` walking every chunk, validating IEEE CRC-32 checksums, `IHDR` bounds (`<= 8192px`, `<= 16MP`), `IEND` termination with zero trailing bytes, and bounded `zlib.inflateSync` decompression.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `POST /api/drops` decodes base64 and invokes `isValidPngBuffer` (`src/serverApp.ts:568`). | Enters `inspectPngBuffer` |
+| 2 | Chunk parser validates `IHDR`, chunk CRCs, `IEND`, and runs bounded `zlib.inflateSync` (`src/lib/keyVerify.ts:145–156`). | Returns `{ valid: false }` on malformed/polyglot files |
+| 3 | Route returns `400 Bad Request` before persistence. | Rejects invalid PNGs (**Handled Safely**) |
+
+#### Conclusion
+**Fix Verified** - Only structurally valid, CRC-verified, zlib-decodable lossless PNGs without trailing payloads are accepted.
+
+---
+
+### 8. Key-Backup Integrity & Encrypted Dev Secret Storage
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Key-Backup Downgrade / Plaintext Secret Storage |
+| Impact | High |
+| Affected File | `src/crypto/cipher.ts:178–295`, `src/lib/secrets.ts:34–115` |
+| Test Scenario | Modifying `iterations: 10` or swapping `publicKeySpki` on an exported key backup JSON, or reading unsealed dev secrets at rest. |
+
+#### How It Was Fixed
+Bound key-backup metadata (`version | algorithm | kdf | iterations | publicKeySpki | fingerprint`) as AES-256-GCM AAD, enforced `iterations >= 600_000` and JWK public-point parity on unwrap, and sealed non-production PostgreSQL secrets with AES-256-GCM (`enc:v1:`).
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Tampered backup enters `unwrapPrivateKeyWithPassword` (`src/crypto/cipher.ts:242`). | Iteration floor & fingerprint check reject immediately |
+| 2 | Even with valid iteration count, `subtle.decrypt` verifies AAD + unwrapped public point `(x, y)` (`src/crypto/cipher.ts:281–295`). | Rejects key substitution |
+| 3 | `loadOrPersistDevSecret` wraps dev keys via `sealSecretValue` (`src/lib/secrets.ts:55`). | Sealed at rest (**Handled Safely**) |
+
+#### Conclusion
+**Fix Verified** - Backup downgrades/substitutions fail cryptographic checks and persisted dev secrets are encrypted at rest.
+

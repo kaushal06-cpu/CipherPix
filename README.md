@@ -25,14 +25,15 @@ CipherPix lets a user write a message (and optional file attachment), encrypt it
   3. **One-Time Secure Link (`#fragment`)**: High-entropy symmetric key placed strictly in `#k=...` so HTTP requests and server logs never observe it.
 - **Lossless Container Encoding (`Canvas` / `OffscreenCanvas`)**:
   - **RGB Noise PNG**: Whitens the framed packet using a per-image 16-byte random carrier nonce + ChaCha20 keystream so no `"CPIX"` magic bytes or deterministic headers are visible in leading RGB pixels, then packs 3 bytes per pixel (`alpha = 255`).
-  - **Cover Photo Disguise (LSB Steganography)**: Whitens and embeds into 1 or 2 least-significant bits per RGB channel with a live capacity meter and overflow guard.
+  - **Cover Photo Disguise (Adaptive Edge & Sequential LSB Steganography)**: Includes **Adaptive Edge-Aware 1-bit LSB** (prioritizing high-texture edges determined from invariant top-6 MSBs so smooth regions keep natural pixel distributions), sequential 1-bit / 2-bit LSB, a live capacity meter, and a quantitative **Statistical Resistance Analyzer** (smooth-region Pairs-of-Values imbalance, smooth modified %, edge placement %, and PSNR).
 - **Lifecycle Controls**: Optional **Burn After Reading** verified by a zero-knowledge `receiptToken` commitment (`receiptSha256`) stored inside the AES-GCM envelope (preventing anonymous link-burn DoS), configurable expiry (`1 hr`, `24 hr`, `7 days`), and `maxAttempts` enforcement.
-- **Identity, Contacts & Enforced 2FA**: Firebase Auth sign-in with email verification badge, contacts book with QR code SHA-256 fingerprint verification, optional TOTP 2FA (AES-256-GCM encrypted using `TOTP_ENCRYPTION_KEY`, enforced via signed `X-2FA-Token` challenges across protected account routes, and requiring a live 6-digit TOTP code to disable), and metadata-only audit/notification logs.
+- **Identity, Contacts & Enforced 2FA**: Firebase Auth sign-in with email verification badge, contacts book with QR code SHA-256 fingerprint verification, optional TOTP 2FA (AES-256-GCM encrypted using `TOTP_ENCRYPTION_KEY`, enforced via in-memory `X-2FA-Token` challenges across protected account routes, and requiring a live 6-digit TOTP code to disable), and metadata-only audit/notification logs.
+- **Production Hardening & Monitoring**: Full structural PNG chunk/CRC-32/`IHDR`/`IEND`/bounded-zlib verification, DNS-validated and IP-pinned outbound webhook dispatch blocking IPv4/IPv6 private ranges, redirects, and DNS rebinding, AES-256-GCM sealed dev secrets, `/api/health` DB readiness probes, and structured metadata-only request logging.
 
 ### Important Cryptographic & Steganography Distinctions
 
 1. **Checksum vs. Cryptographic Authentication**: The trailing 4-byte `CRC32` checksum in the `CPIX` packet is strictly a fast error-detection check for accidental bit corruption or social-app JPEG/WebP recompression — **it is not a cryptographic integrity guarantee**. Cryptographic authenticity, tamper detection (covering both payload and AAD-bound packet headers), and wrong-key rejection are enforced by the **16-byte AES-256-GCM authentication tag**.
-2. **LSB Steganography vs. Statistical Steganalysis**: Embedding ciphertext in the least-significant bits of a cover photo conceals payload noise visually, **but LSB embedding is not automatically resistant to statistical steganalysis** (such as chi-square, RS, or pixel-entropy tests). Treat the PNG purely as a transport container whose security relies on `AES-256-GCM`.
+2. **LSB Steganography vs. Statistical Steganalysis**: Adaptive edge embedding and our Pairs-of-Values statistical resistance analyzer reduce smooth-region distortion, **but LSB embedding is not automatically immune to dedicated forensic steganalysis** (chi-square, RS, or ML steganalysis). Treat the PNG purely as a transport container whose security relies on `AES-256-GCM`.
 3. **Messaging App Recompression**: Platforms such as WhatsApp, Instagram, and standard SMS/MMS recompress photos and strip hidden pixel data. Always send CipherPix PNGs as a **File / Document** or via a **CipherPix `#fragment` link**.
 
 ---
@@ -142,9 +143,9 @@ The server starts Express + Vite middleware on `http://localhost:3000`.
 
 ---
 
-## Testing, CI, Type Checking & Security Audit
+## Testing, CI, Operations & Security Audit
 
-Run the full unit, cryptography, security, and HTTP API integration test suites (21 specs covering Web Crypto AAD binding, pixel whitening, wrong-key rejection, LSB steganography, spoof-resistant `req.ip` rate limiting, zero-knowledge `receiptToken` drop consumption, and enforced 2FA flows):
+Run the full unit, cryptography, security, and HTTP API integration test suites (covering Web Crypto AAD binding, key-backup integrity, pixel whitening, adaptive edge steganography, wrong-key rejection, DNS-rebinding SSRF blocking, structural PNG chunk/zlib validation, spoof-resistant `req.ip` rate limiting, zero-knowledge `receiptToken` drop consumption, `/api/health` readiness, and enforced 2FA + inbox lifecycle flows):
 
 ```bash
 npm test
@@ -163,7 +164,7 @@ npm run lint
 npm run build
 ```
 
-See [`walkthrough.md`](walkthrough.md) for the complete security audit summary, resolved issues, verified safeguards, and step-by-step PoC verification traces.
+See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for production monitoring, readiness checks, Cloud SQL PITR backup/recovery, secret rotation, and independent cryptographic review scope, and [`walkthrough.md`](walkthrough.md) for the complete security audit summary and PoC verification traces.
 
 Licensed under the [Apache License 2.0](LICENSE).
 
