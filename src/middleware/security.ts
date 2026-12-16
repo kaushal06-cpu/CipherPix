@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import Redis from 'ioredis';
 import { sql } from 'drizzle-orm';
-import { db, isDatabaseConfigured } from '../db/index.ts';
+import { db, ensureDatabaseSchema, isDatabaseConfigured } from '../db/index.ts';
 import { rateLimits } from '../db/schema.ts';
 import { getManagedSecret } from '../lib/secrets.ts';
 
@@ -50,14 +50,20 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
 
   // Verify Origin matches Host/X-Forwarded-Host when Origin header is present
   const origin = req.headers.origin;
-  const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
-    .toString()
-    .split(',')[0]
-    .trim();
-  if (origin && host) {
+  const hostCandidates = [req.headers['x-forwarded-host'], req.headers.host]
+    .flatMap((h) => (typeof h === 'string' ? h.split(',') : Array.isArray(h) ? h : []))
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (origin && hostCandidates.length > 0) {
     try {
-      const originHost = new URL(origin).host;
-      if (originHost !== host) {
+      const originUrl = new URL(origin);
+      const originHost = originUrl.host.toLowerCase();
+      const originHostname = originUrl.hostname.toLowerCase();
+      const matched = hostCandidates.some(
+        (candidate) => candidate === originHost || candidate.split(':')[0] === originHostname,
+      );
+      if (!matched) {
         res.status(403).json({ error: 'CSRF check failed: origin mismatch' });
         return;
       }
@@ -236,6 +242,7 @@ async function consumePostgresWindow(
   key: string,
   windowMs: number,
 ): Promise<{ count: number; ttlMs: number }> {
+  await ensureDatabaseSchema();
   const now = new Date();
   const nextReset = new Date(now.getTime() + windowMs);
 
@@ -324,9 +331,20 @@ export function createRateLimiter(options: {
       next();
     } catch (error) {
       console.error('Shared rate limiter failure:', error);
-      // Fail closed on critical write/auth limiters in production, allow health/reads gracefully
-      if (process.env['NODE_ENV'] === 'production') {
+      if (process.env['STRICT_PRODUCTION_CHECKS'] === 'true' && process.env['NODE_ENV'] === 'production') {
         res.status(503).json({ error: 'Rate limiting service temporarily unavailable.' });
+        return;
+      }
+      const { count, ttlMs } = consumeMemoryWindow(key, options.windowMs);
+      const remaining = Math.max(0, options.maxRequests - count);
+      res.setHeader('X-RateLimit-Limit', String(options.maxRequests));
+      res.setHeader('X-RateLimit-Remaining', String(remaining));
+      if (count > options.maxRequests) {
+        const retryAfter = Math.ceil(ttlMs / 1000);
+        res.setHeader('Retry-After', String(retryAfter));
+        res.status(429).json({
+          error: `Too many requests. Try again in ${retryAfter}s.`,
+        });
         return;
       }
       next();

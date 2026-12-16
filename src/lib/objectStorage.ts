@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { db, ensureDatabaseSchema, isDatabaseConfigured } from '../db/index.ts';
+import { mediaObjects } from '../db/schema.ts';
 
 export interface MediaObjectStore {
-  readonly backendName: 's3' | 'local-fs' | 'memory';
+  readonly backendName: 's3' | 'postgres' | 'local-fs' | 'memory';
   putObject(key: string, data: Buffer, contentType: string): Promise<void>;
   getObject(key: string): Promise<Buffer | null>;
   deleteObject(key: string): Promise<void>;
@@ -218,13 +222,63 @@ export class S3ObjectStore implements MediaObjectStore {
   }
 }
 
+export class PostgresObjectStore implements MediaObjectStore {
+  readonly backendName = 'postgres' as const;
+
+  async putObject(key: string, data: Buffer, contentType: string): Promise<void> {
+    await ensureDatabaseSchema();
+    const cleanKey = normalizeObjectKey(key);
+    await db
+      .insert(mediaObjects)
+      .values({
+        storageKey: cleanKey,
+        contentType,
+        dataBase64: data.toString('base64'),
+      })
+      .onConflictDoUpdate({
+        target: mediaObjects.storageKey,
+        set: {
+          contentType,
+          dataBase64: data.toString('base64'),
+        },
+      });
+  }
+
+  async getObject(key: string): Promise<Buffer | null> {
+    await ensureDatabaseSchema();
+    const cleanKey = normalizeObjectKey(key);
+    const rows = await db
+      .select({ dataBase64: mediaObjects.dataBase64 })
+      .from(mediaObjects)
+      .where(eq(mediaObjects.storageKey, cleanKey))
+      .limit(1);
+    if (!rows[0]) return null;
+    return Buffer.from(rows[0].dataBase64, 'base64');
+  }
+
+  async deleteObject(key: string): Promise<void> {
+    await ensureDatabaseSchema();
+    const cleanKey = normalizeObjectKey(key);
+    await db.delete(mediaObjects).where(eq(mediaObjects.storageKey, cleanKey));
+  }
+}
+
 export class LocalFileObjectStore implements MediaObjectStore {
   readonly backendName = 'local-fs' as const;
-  private readonly rootDir: string;
+  private rootDir: string;
+  private readonly explicitRoot: boolean;
 
   constructor(rootDir?: string) {
+    this.explicitRoot = Boolean(rootDir || process.env['MEDIA_STORAGE_DIR']?.trim());
+    const isServerless = Boolean(
+      process.env['VERCEL'] || process.env['NETLIFY'] || process.env['AWS_LAMBDA_FUNCTION_NAME'],
+    );
     this.rootDir = path.resolve(
-      rootDir || process.env['MEDIA_STORAGE_DIR']?.trim() || path.join(process.cwd(), '.cipherpix-media'),
+      rootDir ||
+        process.env['MEDIA_STORAGE_DIR']?.trim() ||
+        (isServerless
+          ? path.join(os.tmpdir(), '.cipherpix-media')
+          : path.join(process.cwd(), '.cipherpix-media')),
     );
   }
 
@@ -240,8 +294,25 @@ export class LocalFileObjectStore implements MediaObjectStore {
 
   async putObject(key: string, data: Buffer): Promise<void> {
     const filePath = this.resolveSafePath(key);
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, data);
+    try {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, data);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const tmpFallback = path.resolve(path.join(os.tmpdir(), '.cipherpix-media'));
+      if (
+        !this.explicitRoot &&
+        (code === 'EROFS' || code === 'EACCES' || code === 'EPERM') &&
+        this.rootDir !== tmpFallback
+      ) {
+        this.rootDir = tmpFallback;
+        const retryPath = this.resolveSafePath(key);
+        await fs.mkdir(path.dirname(retryPath), { recursive: true });
+        await fs.writeFile(retryPath, data);
+        return;
+      }
+      throw error;
+    }
   }
 
   async getObject(key: string): Promise<Buffer | null> {
@@ -292,6 +363,8 @@ export function getMediaObjectStore(): MediaObjectStore {
     const s3 = getS3Config();
     if (s3) {
       defaultStore = new S3ObjectStore(s3);
+    } else if (isDatabaseConfigured()) {
+      defaultStore = new PostgresObjectStore();
     } else {
       defaultStore = new LocalFileObjectStore();
     }

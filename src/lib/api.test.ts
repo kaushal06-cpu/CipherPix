@@ -7,6 +7,7 @@ import { createDrop, getDropForDecrypt, recordDropAttempt } from '../db/queries.
 import { createMemoryObjectStore } from './objectStorage.ts';
 import { setSecretForTesting } from './secrets.ts';
 import { createServerApp, type ServerQueries } from '../serverApp.ts';
+import { dispatchToExpressApp } from '../../netlify/functions/api.ts';
 
 function computeValidTotp(secretBase32: string): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -848,4 +849,57 @@ test('Drop queries persist metadata without Base64 column and clean up media obj
   const burned = await recordDropAttempt({ dropId: created.id, receiptToken }, store);
   assert.equal(burned.status, 'ok');
   assert.equal(await store.getObject(created.imageStorageKey), null);
+});
+
+test('Netlify serverless bridge routes /api/csrf-token and POST/GET/attempt /api/drops cleanly', async () => {
+  const serverlessApp = createServerApp({
+    queries: createMemoryQueries(),
+    checkDbReady: async () => true,
+  });
+
+  const csrfRes = await dispatchToExpressApp(serverlessApp, {
+    httpMethod: 'GET',
+    path: '/.netlify/functions/api/csrf-token',
+    headers: { host: 'cipherpix.netlify.app' },
+  });
+  assert.equal(csrfRes.statusCode, 200);
+  const { csrfToken } = JSON.parse(csrfRes.body) as { csrfToken: string };
+  assert.ok(csrfToken);
+
+  const receiptToken = 'netlify-serverless-receipt-proof';
+  const receiptSha256 = crypto.createHash('sha256').update(receiptToken).digest('hex');
+
+  const createRes = await dispatchToExpressApp(serverlessApp, {
+    httpMethod: 'POST',
+    path: '/api/drops',
+    headers: {
+      host: 'cipherpix.netlify.app',
+      origin: 'https://cipherpix.netlify.app',
+      'content-type': 'application/json',
+      'x-csrf-token': csrfToken,
+      'x-forwarded-host': 'cipherpix.netlify.app',
+    },
+    body: JSON.stringify({
+      mode: 'link_fragment',
+      containerType: 'image',
+      encryptedImageBase64: makeDummyPngBase64(),
+      receiptSha256,
+      burnAfterReading: true,
+      maxAttempts: 1,
+      expiresInHours: 24,
+    }),
+  });
+  assert.equal(createRes.statusCode, 201);
+  const created = JSON.parse(createRes.body) as { drop: { id: string } };
+  assert.ok(created.drop.id);
+
+  const fetchRes = await dispatchToExpressApp(serverlessApp, {
+    httpMethod: 'GET',
+    path: `/.netlify/functions/api/drops/${created.drop.id}`,
+    headers: { host: 'cipherpix.netlify.app' },
+  });
+  assert.equal(fetchRes.statusCode, 200);
+  const fetched = JSON.parse(fetchRes.body) as { drop: { id: string; encryptedImageBase64: string } };
+  assert.equal(fetched.drop.id, created.drop.id);
+  assert.equal(fetched.drop.encryptedImageBase64, makeDummyPngBase64());
 });

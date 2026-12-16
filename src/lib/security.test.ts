@@ -270,6 +270,24 @@ test('CSRF middleware blocks origin mismatches and missing tokens, allows valid 
     }) as NextFunction);
     assert.equal(nextCalled, true);
   }
+
+  {
+    let nextCalled = false;
+    const { res } = makeRes();
+    const req = {
+      method: 'POST',
+      headers: {
+        origin: 'https://cipherpix.vercel.app',
+        host: '127.0.0.1:3000',
+        'x-forwarded-host': 'cipherpix.vercel.app:443, proxy.internal',
+        'x-csrf-token': validToken,
+      },
+    } as unknown as Request;
+    csrfProtection(req, res, (() => {
+      nextCalled = true;
+    }) as NextFunction);
+    assert.equal(nextCalled, true);
+  }
 });
 
 test('TOTP secret AES-256-GCM encryption persists across restarts and rejects tampered auth tags', () => {

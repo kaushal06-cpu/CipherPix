@@ -47,7 +47,7 @@ import {
   type VideoCarrierType,
 } from '../crypto/videoCodec';
 import type { StegoAnalysisResult } from '../crypto/stego';
-import { authFetch, csrfFetch } from '../lib/firebase';
+import { authFetch, csrfFetch, parseJsonSafe } from '../lib/firebase';
 import type { LocalContact } from '../lib/localVault';
 import { QrCodeCanvas } from './QrCodeCanvas';
 
@@ -590,6 +590,12 @@ export function ComposeWizard({
     setErrorMsg(null);
     try {
       const b64 = await blobToBase64(result.blob);
+      if (b64.length > 6_800_000) {
+        setErrorMsg(
+          'Encrypted container exceeds the 5 MB online drop upload limit. Download the file directly or use a smaller cover.',
+        );
+        return;
+      }
       const isDisguised =
         result.carrier !== 'noise' && result.carrier !== 'audio-pcm';
       const res = await csrfFetch('/api/drops', {
@@ -606,9 +612,15 @@ export function ComposeWizard({
           expiresInHours: result.expiresInHours,
         }),
       });
-      const data = (await res.json()) as { error?: string; drop?: { id: string } };
-      if (!res.ok || !data.drop) {
-        setErrorMsg(data.error || 'Could not create secure link.');
+      const { data } = await parseJsonSafe<{ error?: string; drop?: { id: string } }>(res);
+      if (!res.ok || !data?.drop) {
+        const fallbackMsg =
+          res.status === 413
+            ? 'Encrypted container exceeds server upload limit (4.5–5 MB). Download the file directly or use a smaller cover.'
+            : res.status === 404
+              ? 'Drop API endpoint (/api/drops) is unreachable on this deployment.'
+              : `Could not create secure link (HTTP ${res.status}).`;
+        setErrorMsg(data?.error || fallbackMsg);
         return;
       }
       const fragment = result.linkKeyFragment ? `#k=${result.linkKeyFragment}` : '';
@@ -631,6 +643,12 @@ export function ComposeWizard({
     setErrorMsg(null);
     try {
       const b64 = await blobToBase64(result.blob);
+      if (b64.length > 6_800_000) {
+        setErrorMsg(
+          'Encrypted container exceeds the 5 MB online drop upload limit. Download the file directly or use a smaller cover.',
+        );
+        return;
+      }
       const isDisguised =
         result.carrier !== 'noise' && result.carrier !== 'audio-pcm';
       const res = await authFetch('/api/drops', {
@@ -648,9 +666,14 @@ export function ComposeWizard({
           expiresInHours: result.expiresInHours,
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const { data } = await parseJsonSafe<{ error?: string }>(res);
       if (!res.ok) {
-        setErrorMsg(data.error || 'Failed to deliver to inbox.');
+        setErrorMsg(
+          data?.error ||
+            (res.status === 413
+              ? 'Encrypted container exceeds server upload limit.'
+              : `Failed to deliver to inbox (HTTP ${res.status}).`),
+        );
         return;
       }
       setInboxSent(true);
@@ -1827,6 +1850,16 @@ export function ComposeWizard({
                   <span>Test in Decrypt Page</span>
                 </button>
               </div>
+
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-lg border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-900 dark:text-rose-200"
+                >
+                  <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
 
               {shareUrl && (
                 <div className="pt-5 border-t border-[var(--cp-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center">

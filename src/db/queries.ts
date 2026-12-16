@@ -4,7 +4,7 @@ import { isValidUsername } from '../lib/keyVerify.ts';
 import { recordMetric } from '../lib/monitoring.ts';
 import { getMediaObjectStore, type MediaObjectStore } from '../lib/objectStorage.ts';
 import { dispatchSafeWebhook } from '../lib/webhook.ts';
-import { db, isDatabaseConfigured } from './index.ts';
+import { db, ensureDatabaseSchema, isDatabaseConfigured } from './index.ts';
 import { auditLogs, contacts, drops, notifications, users } from './schema.ts';
 
 type UserRow = typeof users.$inferSelect;
@@ -52,6 +52,7 @@ export async function checkDatabaseReady(): Promise<boolean> {
     return false;
   }
   try {
+    await ensureDatabaseSchema();
     await db.execute(sql`SELECT 1`);
     return true;
   } catch {
@@ -105,6 +106,7 @@ export async function getOrCreateUser(params: {
   }
 
   try {
+    await ensureDatabaseSchema();
     const existing = await db
       .select()
       .from(users)
@@ -603,6 +605,7 @@ export async function createDrop(
   }
 
   try {
+    await ensureDatabaseSchema();
     const inserted = await db
       .insert(drops)
       .values({
@@ -770,6 +773,7 @@ export async function getDropForDecrypt(
   }
 
   try {
+    await ensureDatabaseSchema();
     await purgeExpiredDrops(store);
     const rows = await db.select().from(drops).where(eq(drops.id, dropId)).limit(1);
     const drop = rows[0];

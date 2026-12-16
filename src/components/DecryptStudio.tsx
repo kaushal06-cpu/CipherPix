@@ -39,7 +39,7 @@ import {
   type DecryptedEnvelope,
   type ParsedPacket,
 } from '../crypto/packet';
-import { csrfFetch } from '../lib/firebase';
+import { csrfFetch, parseJsonSafe } from '../lib/firebase';
 import {
   extractFragmentKeyFromHash,
   normalizeFragmentKeyInput,
@@ -235,13 +235,15 @@ export function DecryptStudio({
 
     csrfFetch(`/api/drops/${encodeURIComponent(activeDropId)}`)
       .then(async (res) => {
-        const data = (await res.json()) as {
+        const { data } = await parseJsonSafe<{
           error?: string;
           drop?: DropMetadata & { encryptedImageBase64: string; attemptNonce?: string };
-        };
+        }>(res);
         if (cancelled) return;
-        if (!res.ok || !data.drop) {
-          setDropLoadError(data.error || 'Could not load encrypted drop.');
+        if (!res.ok || !data?.drop) {
+          setDropLoadError(
+            data?.error || `Could not load encrypted drop (HTTP ${res.status}).`,
+          );
           setDropMeta(null);
           return;
         }

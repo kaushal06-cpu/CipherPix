@@ -11,6 +11,7 @@ import {
 } from './lib/keyVerify.ts';
 import { logEvent, metrics, requestTelemetry } from './lib/monitoring.ts';
 import { getMediaObjectStore } from './lib/objectStorage.ts';
+import { initializePersistentSecrets } from './lib/secrets.ts';
 import {
   buildTotpUri,
   decryptTotpSecret,
@@ -76,6 +77,22 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
   app.use(securityHeaders);
   app.use(requestTelemetry);
   app.use(express.json({ limit: '6mb' }));
+
+  let initPromise: Promise<void> | null = null;
+  app.use('/api', async (_req, _res, next) => {
+    try {
+      if (!initPromise) {
+        initPromise = initializePersistentSecrets().catch((err) => {
+          initPromise = null;
+          throw err;
+        });
+      }
+      await initPromise;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
 
   const requireAuth = async (
     req: AuthRequest,
@@ -202,6 +219,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
   app.use('/api', generalLimiter);
 
   app.get('/api/csrf-token', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ csrfToken: issueCsrfToken() });
   });
 
@@ -898,6 +916,15 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       res: express.Response,
       _next: express.NextFunction,
     ) => {
+      const errObj = err as { status?: number; type?: string; message?: string };
+      if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+        if (!res.headersSent) {
+          res.status(413).json({
+            error: 'Encrypted container exceeds upload limit. Try a smaller cover file or attachment.',
+          });
+        }
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Unexpected server error';
       logEvent('error', 'unhandled_api_error', {
         path: req.path,
