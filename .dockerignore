@@ -1,0 +1,9 @@
+node_modules/
+build/
+dist/
+coverage/
+.cipherpix-media/
+.DS_Store
+*.log
+.env*
+!.env.example
