@@ -34,8 +34,9 @@ CipherPix lets a user write a message (and optional file attachment), encrypt it
 ### Important Cryptographic & Steganography Distinctions
 
 1. **Checksum vs. Cryptographic Authentication**: The trailing 4-byte `CRC32` checksum in the `CPIX` packet is strictly a fast error-detection check for accidental bit corruption or lossy recompression — **it is not a cryptographic integrity guarantee**. Cryptographic authenticity, tamper detection (covering both payload and AAD-bound packet headers), and wrong-key rejection are enforced by the **16-byte AES-256-GCM authentication tag**.
-2. **LSB Steganography vs. Statistical Steganalysis**: Adaptive edge embedding and our Pairs-of-Values statistical resistance analyzer reduce smooth-region distortion, **but LSB embedding is not automatically immune to dedicated forensic steganalysis** (chi-square, RS, or ML steganalysis). Treat the image, audio, or video strictly as a transport container whose security relies on `AES-256-GCM`.
-3. **Messaging App Recompression**: Platforms such as WhatsApp, Instagram, and standard voice/video messengers recompress media and strip pixel/sample LSBs or custom MP4/WebM boxes. Always send CipherPix files as a **File / Document** or via a **CipherPix `#fragment` link**.
+2. **Carrier Whitening vs. Encryption**: Container whitening (`src/crypto/stego.ts`, using HChaCha20 + RFC 8439 ChaCha20 with a public formatting seed and per-container 16-byte nonce) is **strictly non-security-critical formatting** to mask `"CPIX"` magic bytes and balance bit distribution — it is not a secret cipher. All confidentiality and integrity come exclusively from `AES-256-GCM`.
+3. **LSB Steganography vs. Statistical Steganalysis**: Adaptive edge embedding and our Pairs-of-Values statistical resistance analyzer reduce smooth-region distortion, **but LSB embedding is not automatically immune to dedicated forensic steganalysis** (chi-square, RS, or ML steganalysis). Treat the image, audio, or video strictly as a transport container whose security relies on `AES-256-GCM`.
+4. **Messaging App Recompression**: Platforms such as WhatsApp, Instagram, and standard voice/video messengers recompress media and strip pixel/sample LSBs or custom MP4/WebM boxes. Always send CipherPix files as a **File / Document** or via a **CipherPix `#fragment` link**.
 
 ---
 
@@ -93,20 +94,18 @@ flowchart LR
 ## Local Installation & Setup
 
 ### Prerequisites
-- Node.js `>= 20` (tested on Node `22`) or `bun`
-- PostgreSQL `>= 15` (Cloud SQL or local Postgres)
+- Node.js `>= 22` and `npm` (standardized with `package-lock.json`)
+- PostgreSQL `>= 15` (Cloud SQL or local Postgres — required when `NODE_ENV=production`)
 - Redis `>= 6` (recommended for multi-instance shared rate limiting; single-region Postgres fallback is supported for single-node previews)
 - A Firebase project configured in `firebase-applet-config.json` (used for Firebase Authentication)
 
 ### 1. Install Dependencies
-This repository includes `.npmrc` (`legacy-peer-deps=true`) so `vite@8`'s optional `esbuild` peer range resolves cleanly alongside `drizzle-kit`:
+This repository includes `.npmrc` (`legacy-peer-deps=true`) and `package-lock.json` so `vite@8`'s optional `esbuild` peer range resolves cleanly alongside `drizzle-kit`:
 
 ```bash
+npm ci
+# or for local development:
 npm install
-# or explicitly:
-npm install --legacy-peer-deps
-# or with Bun:
-bun install
 ```
 
 ### 2. Configure Environment Variables
@@ -124,14 +123,15 @@ openssl rand -hex 32   # Use for TOTP_ENCRYPTION_KEY
 ```
 
 Required variables in production (`NODE_ENV=production`):
-- `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — PostgreSQL connection settings
+- `DATABASE_URL` or `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — PostgreSQL connection settings (startup fails fast in production if missing or unreachable)
 - `CSRF_SECRET` — Persistent HMAC key for CSRF, 2FA session, and drop-attempt tokens across restarts and instances
 - `TOTP_ENCRYPTION_KEY` — Persistent AES-256-GCM key for stored 2FA TOTP secrets
 - `REDIS_URL` — Redis connection string (`redis://...` or `rediss://...`) for shared atomic rate limiting (or explicitly set `ALLOW_POSTGRES_RATE_LIMIT=true` if intentionally using PostgreSQL `rate_limits` in a single-region setup)
 
 Optional variables:
+- `PORT` — HTTP listen port (defaults to `3000`)
 - `NOTIFICATION_WEBHOOK_URL` — HTTPS webhook receiving `{ event, dropId, recipientUserId, timestamp }` only (loopback/private/metadata IPs are blocked)
-- `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` — External S3-compatible PNG object storage configuration
+- `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` — S3-compatible object storage for encrypted media containers (falls back to `MEDIA_STORAGE_DIR` / `.cipherpix-media/` in local development)
 
 ### 3. Push Database Schema
 Ensure tables (`users`, `contacts`, `drops`, `notifications`, `audit_logs`, `server_secrets`, `rate_limits`) are created in PostgreSQL via Drizzle (`src/db/schema.ts` and `src/db/drizzle.config.ts`).

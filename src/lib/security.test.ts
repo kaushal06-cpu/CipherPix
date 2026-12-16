@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import type { NextFunction, Request, Response } from 'express';
+import { assertDatabaseConfiguredForProduction } from '../db/index.ts';
+import { checkDatabaseReady } from '../db/queries.ts';
+import { LocalFileObjectStore, S3ObjectStore } from './objectStorage.ts';
 import {
   assertProductionSecretConfig,
   deriveDevSealingKey,
@@ -456,4 +463,107 @@ test('Structural WAV and MP4/WebM validation accepts valid media and rejects for
 
   // Forged script header
   assert.equal(isValidVideoContainerBuffer(Buffer.from('<html><script>alert(1)</script></html>')), false);
+});
+
+test('Production DB config fails closed when unconfigured and checkDatabaseReady returns false without real DB', async () => {
+  assert.throws(
+    () => assertDatabaseConfiguredForProduction({ NODE_ENV: 'production' }),
+    /PostgreSQL is not configured/,
+  );
+
+  assert.doesNotThrow(() =>
+    assertDatabaseConfiguredForProduction({
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://user:pass@localhost:5432/cipherpix',
+    }),
+  );
+
+  assert.doesNotThrow(() =>
+    assertDatabaseConfiguredForProduction({
+      NODE_ENV: 'production',
+      SQL_HOST: '127.0.0.1',
+      SQL_DB_NAME: 'cipherpix',
+      SQL_USER: 'app',
+    }),
+  );
+
+  const ready = await checkDatabaseReady();
+  assert.equal(ready, false);
+});
+
+test('Object storage adapters handle binary media in S3 SigV4 and local FS while blocking path traversal', async () => {
+  const objects = new Map<string, Buffer>();
+  const authHeaders: string[] = [];
+
+  const s3MockServer = http.createServer((req, res) => {
+    authHeaders.push(String(req.headers.authorization || ''));
+    const key = req.url || '/';
+    if (req.method === 'PUT') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        objects.set(key, Buffer.concat(chunks));
+        res.writeHead(200);
+        res.end();
+      });
+      return;
+    }
+    if (req.method === 'GET') {
+      const hit = objects.get(key);
+      if (!hit) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(hit);
+      return;
+    }
+    if (req.method === 'DELETE') {
+      objects.delete(key);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(405);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => s3MockServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (s3MockServer.address() as AddressInfo).port;
+    const s3 = new S3ObjectStore({
+      endpoint: `http://127.0.0.1:${port}`,
+      bucket: 'cipherpix-media',
+      region: 'us-east-1',
+      accessKeyId: 'test-access-key',
+      secretAccessKey: 'test-secret-key',
+      forcePathStyle: true,
+    });
+
+    const samplePng = buildValidTestPng(2, 2);
+    await s3.putObject('cipherpix/drops/test123.png', samplePng, 'image/png');
+    assert.ok(authHeaders[0]?.startsWith('AWS4-HMAC-SHA256 Credential=test-access-key/'));
+
+    const fetched = await s3.getObject('cipherpix/drops/test123.png');
+    assert.deepEqual(fetched, samplePng);
+
+    await s3.deleteObject('cipherpix/drops/test123.png');
+    assert.equal(await s3.getObject('cipherpix/drops/test123.png'), null);
+  } finally {
+    await new Promise<void>((resolve) => s3MockServer.close(() => resolve()));
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cipherpix-store-'));
+  try {
+    const localStore = new LocalFileObjectStore(tmpDir);
+    const payload = Buffer.from([1, 2, 3, 4, 5]);
+    await localStore.putObject('cipherpix/drops/local1.png', payload);
+    assert.deepEqual(await localStore.getObject('cipherpix/drops/local1.png'), payload);
+    await localStore.deleteObject('cipherpix/drops/local1.png');
+    assert.equal(await localStore.getObject('cipherpix/drops/local1.png'), null);
+    await assert.rejects(() => localStore.putObject('../escape.png', payload), /Invalid object storage key/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

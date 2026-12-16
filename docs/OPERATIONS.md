@@ -5,8 +5,8 @@
 ### Health & Readiness Probe (`/api/health`)
 `GET /api/health` verifies live PostgreSQL connectivity (`SELECT 1`), reports the active rate-limiter backend (`redis` vs `postgresql`), server uptime, and in-memory operational counters (`requestsTotal`, `errors5xx`, `rateLimitedTotal`, `dropsCreated`, `dropsBurned`).
 
-- Returns **HTTP 200** when the database is reachable.
-- Returns **HTTP 503** (`{ ok: false, db: 'unavailable' }`) when Cloud SQL / PostgreSQL is unreachable so Cloud Run / load balancers drain unhealthy instances automatically.
+- Returns **HTTP 200** only when PostgreSQL is configured and reachable (`SELECT 1`).
+- Returns **HTTP 503** (`{ ok: false, db: 'unavailable' }`) when PostgreSQL is unconfigured or unreachable so Cloud Run / load balancers drain unhealthy instances automatically.
 
 ### Metadata-Only Structured JSON Logs
 `src/lib/monitoring.ts` attaches an `X-Request-Id` header to every response and emits structured JSON logs (`timestamp`, `level`, `event`, `requestId`, `method`, `path`, `status`, `durationMs`). Sensitive field patterns (`secret`, `password`, `passphrase`, `token`, `authorization`, `cookie`, `privateKey`, `totp`, `encryptedImage`, `receipt`) are automatically redacted.
@@ -18,7 +18,7 @@
 
 ## 2. Database Backups & Recovery (Cloud SQL PostgreSQL)
 
-> Note: CipherPix stores **no plaintext messages and no private keys** in PostgreSQL—only public keys, encrypted PNG payloads, expiry timestamps, read counters, and metadata audit logs.
+> Note: CipherPix stores **no plaintext messages, no private keys, and no large media blobs** in PostgreSQL—only public keys, object storage keys (`image_storage_key`), SHA-256 digests, expiry timestamps, read counters, and metadata audit logs. Encrypted media containers are stored in S3-compatible object storage (`src/lib/objectStorage.ts`).
 
 1. **Automated Backups & PITR**:
    ```bash
@@ -47,5 +47,5 @@
 Before high-assurance or regulated enterprise deployment, schedule an external cryptographic and penetration review covering:
 - **Key Backup & Recovery**: `wrapPrivateKeyWithPassword` / `unwrapPrivateKeyWithPassword` in `src/crypto/cipher.ts` (PBKDF2 600k floor, AES-GCM AAD metadata binding, public/private JWK coordinate parity).
 - **ECDH Key Exchange**: `encryptForReceiver` / `decryptWithReceiverKey` (ephemeral P-256 point checks, HKDF-SHA256 domain separation, header AAD binding).
-- **Steganography & Container Whitening**: `src/crypto/stego.ts` (ChaCha20 nonce whitening, 6-MSB invariant adaptive edge pixel ordering, and Pairs-of-Values estimator boundaries).
+- **Steganography & Container Whitening**: `src/crypto/stego.ts` (non-security-critical HChaCha20/ChaCha20 formatting whitening, 6-MSB invariant adaptive edge pixel ordering, and Pairs-of-Values estimator boundaries).
 - **Auth, 2FA & SSRF**: `src/serverApp.ts`, `src/middleware/security.ts`, and `src/lib/webhook.ts` (DNS-pinned socket connections, IPv4/IPv6 blocklists, TOTP enforcement, and drop burn proof validation).

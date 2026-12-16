@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import zlib from 'node:zlib';
+import { createDrop, getDropForDecrypt, recordDropAttempt } from '../db/queries.ts';
+import { createMemoryObjectStore } from './objectStorage.ts';
 import { setSecretForTesting } from './secrets.ts';
 import { createServerApp, type ServerQueries } from '../serverApp.ts';
 
@@ -805,4 +807,45 @@ test('API validates and stores encrypted audio (WAV) and video (WebM/MP4) drops 
   } finally {
     await srv.close();
   }
+});
+
+test('Drop queries persist metadata without Base64 column and clean up media objects on burn', async () => {
+  const store = createMemoryObjectStore();
+  const receiptToken = 'object-storage-receipt-secret';
+  const receiptSha256 = crypto.createHash('sha256').update(receiptToken).digest('hex');
+  const pngB64 = makeDummyPngBase64();
+
+  const created = await createDrop(
+    {
+      senderUserId: null,
+      recipientUserId: null,
+      mode: 'link_fragment',
+      containerType: 'image',
+      fileExt: 'png',
+      disguised: false,
+      hasAttachment: false,
+      encryptedImageBase64: pngB64,
+      receiptSha256,
+      burnAfterReading: true,
+      maxAttempts: 2,
+      expiresInHours: 1,
+    },
+    store,
+  );
+
+  assert.ok(created.imageStorageKey.startsWith('cipherpix/drops/'));
+  assert.equal('encryptedImageBase64' in created, false);
+
+  const storedBytes = await store.getObject(created.imageStorageKey);
+  assert.deepEqual(storedBytes, Buffer.from(pngB64, 'base64'));
+
+  const fetched = await getDropForDecrypt(created.id, undefined, store);
+  assert.equal(fetched.status, 'ok');
+  if (fetched.status === 'ok') {
+    assert.equal(fetched.drop.encryptedImageBase64, pngB64);
+  }
+
+  const burned = await recordDropAttempt({ dropId: created.id, receiptToken }, store);
+  assert.equal(burned.status, 'ok');
+  assert.equal(await store.getObject(created.imageStorageKey), null);
 });

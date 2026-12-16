@@ -48,9 +48,9 @@ export function HowItWorksPanel() {
             {
               num: '03',
               title: 'Lossless Media Packing',
-              meta: 'ChaCha20-Whitened Carrier',
+              meta: 'Whitened Formatting Carrier',
               detail:
-                'Whitens the packet with a 16-byte random nonce and embeds it into lossless PNG pixels (noise or Adaptive Edge LSB), 16-bit PCM WAV samples, or MP4 uuid / WebM Void boxes.',
+                'Applies non-secret HChaCha20/ChaCha20 carrier whitening to mask magic bytes, then packs into lossless PNG pixels (noise or Adaptive Edge LSB), 16-bit PCM WAV samples, or MP4 uuid / WebM Void boxes.',
             },
             {
               num: '04',
@@ -90,7 +90,7 @@ export function HowItWorksPanel() {
             </h2>
           </div>
           <span className="text-xs font-mono text-[var(--cp-ink-subtle)]">
-            Big-endian frame · AAD-bound header · ChaCha20-whitened in container
+            Big-endian frame · AAD-bound header · Non-secret carrier formatting mask
           </span>
         </div>
 
@@ -170,8 +170,9 @@ export function HowItWorksPanel() {
           </h2>
         </div>
         <p className="text-xs leading-relaxed text-[var(--cp-ink-muted)] max-w-4xl">
-          CipherPix runs on Node.js + Express with Drizzle ORM (PostgreSQL or automatic in-memory
-          fallback) and Firebase Auth for verified identities. Configure{' '}
+          CipherPix runs on Node.js + Express with Drizzle ORM (PostgreSQL required in production;
+          in-memory fallback in local dev only), S3-compatible object storage for encrypted media
+          containers, and Firebase Auth for verified identities. Configure{' '}
           <code className="font-mono text-[var(--cp-ink)]">.env</code> variables from{' '}
           <code className="font-mono text-[var(--cp-ink)]">.env.example</code>, build with{' '}
           <code className="font-mono text-[var(--cp-ink)]">npm run build</code>, and serve via{' '}

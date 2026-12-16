@@ -20,10 +20,30 @@ export interface StegoAnalysisResult {
 export const CARRIER_NONCE_LEN = 16;
 export const CARRIER_HEADER_OVERHEAD = CARRIER_NONCE_LEN + 4; // 16-byte random nonce + 4-byte length
 
-// Pure-TS ChaCha20 block PRF for synchronous, dependency-free pixel whitening.
-// Eliminates deterministic CPIX magic bytes & length patterns from raw container pixels.
-const WHITENING_KEY_WORDS = new Uint32Array([
-  0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+/**
+ * NON-SECURITY-CRITICAL CONTAINER FORMATTING (Carrier Whitening)
+ *
+ * Purpose: Statistical de-biasing and format masking only. Mixing the framed
+ * container (`4-byte length || packetBytes`) with a per-container random 16-byte
+ * carrier nonce prevents naive plaintext scanning for static `"CPIX"` magic bytes
+ * or big-endian length prefixes inside raw PNG RGB pixels, PCM WAV samples, or
+ * MP4/WebM container boxes.
+ *
+ * Security boundary: This step is NOT cryptographic encryption and provides NO
+ * confidentiality or integrity because `PUBLIC_WHITENING_SEED_WORDS` is a fixed,
+ * publicly visible constant in client code. All real cryptographic confidentiality,
+ * authenticity, and header AAD integrity are enforced exclusively by Web Crypto
+ * `AES-256-GCM` inside `src/crypto/cipher.ts`.
+ *
+ * Construction: Standard HChaCha20 (keyed with the public whitening seed +
+ * 16-byte random carrier nonce) followed by standard RFC 8439 ChaCha20.
+ */
+const CHACHA20_CONSTANTS = new Uint32Array([
+  0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, // "expand 32-byte k"
+]);
+
+// Public, non-secret formatting seed ("CipherPixCarrierWhiteningMaskV1!")
+const PUBLIC_WHITENING_SEED_WORDS = new Uint32Array([
   0x43697068, 0x65725069, 0x78436172, 0x72696572,
   0x57686974, 0x656e696e, 0x674d6173, 0x6b563121,
 ]);
@@ -43,19 +63,7 @@ function quarterRound(s: Uint32Array, a: number, b: number, c: number, d: number
   s[b] = rotl32(s[b] ^ s[c], 7);
 }
 
-function chacha20Block(nonce16: Uint8Array, counter: number, outBytes: Uint8Array): void {
-  const state = new Uint32Array(16);
-  const nv = new DataView(nonce16.buffer, nonce16.byteOffset, nonce16.byteLength);
-  for (let i = 0; i < 12; i++) {
-    state[i] = WHITENING_KEY_WORDS[i];
-  }
-  state[11] = (state[11] ^ nv.getUint32(12, true)) >>> 0;
-  state[12] = counter >>> 0;
-  state[13] = nv.getUint32(0, true);
-  state[14] = nv.getUint32(4, true);
-  state[15] = nv.getUint32(8, true);
-
-  const working = new Uint32Array(state);
+function chacha20Rounds(working: Uint32Array): void {
   for (let r = 0; r < 10; r++) {
     quarterRound(working, 0, 4, 8, 12);
     quarterRound(working, 1, 5, 9, 13);
@@ -66,6 +74,40 @@ function chacha20Block(nonce16: Uint8Array, counter: number, outBytes: Uint8Arra
     quarterRound(working, 2, 7, 8, 13);
     quarterRound(working, 3, 4, 9, 14);
   }
+}
+
+function hchacha20DeriveSubkey(nonce16: Uint8Array): Uint32Array {
+  const state = new Uint32Array(16);
+  const nv = new DataView(nonce16.buffer, nonce16.byteOffset, nonce16.byteLength);
+  state.set(CHACHA20_CONSTANTS, 0);
+  state.set(PUBLIC_WHITENING_SEED_WORDS, 4);
+  state[12] = nv.getUint32(0, true);
+  state[13] = nv.getUint32(4, true);
+  state[14] = nv.getUint32(8, true);
+  state[15] = nv.getUint32(12, true);
+
+  chacha20Rounds(state);
+  return new Uint32Array([
+    state[0], state[1], state[2], state[3],
+    state[12], state[13], state[14], state[15],
+  ]);
+}
+
+function rfc8439Chacha20Block(
+  subkeyWords: Uint32Array,
+  counter: number,
+  outBytes: Uint8Array,
+): void {
+  const state = new Uint32Array(16);
+  state.set(CHACHA20_CONSTANTS, 0);
+  state.set(subkeyWords, 4);
+  state[12] = counter >>> 0;
+  state[13] = 0;
+  state[14] = 0;
+  state[15] = 0;
+
+  const working = new Uint32Array(state);
+  chacha20Rounds(working);
 
   const outView = new DataView(outBytes.buffer, outBytes.byteOffset, outBytes.byteLength);
   for (let i = 0; i < 16; i++) {
@@ -73,12 +115,18 @@ function chacha20Block(nonce16: Uint8Array, counter: number, outBytes: Uint8Arra
   }
 }
 
+/**
+ * Non-security-critical formatting mask: XORs `input` with a deterministic mask stream
+ * derived from `nonce16` and the public whitening seed so carrier pixels/samples look
+ * uniformly distributed. Not an encryption primitive.
+ */
 export function xorWithKeystream(nonce16: Uint8Array, input: Uint8Array): Uint8Array {
   const out = new Uint8Array(input.length);
   const block = new Uint8Array(64);
+  const subkey = hchacha20DeriveSubkey(nonce16);
   let counter = 0;
   for (let offset = 0; offset < input.length; offset += 64) {
-    chacha20Block(nonce16, counter++, block);
+    rfc8439Chacha20Block(subkey, counter++, block);
     const limit = Math.min(64, input.length - offset);
     for (let i = 0; i < limit; i++) {
       out[offset + i] = input[offset + i] ^ block[i];

@@ -6,12 +6,25 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
-export function isDatabaseConfigured(): boolean {
+export function isDatabaseConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env['DATABASE_URL']?.trim()) {
+    return true;
+  }
   return Boolean(
-    process.env['SQL_HOST']?.trim() &&
-      process.env['SQL_DB_NAME']?.trim() &&
-      process.env['SQL_USER']?.trim(),
+    env['SQL_HOST']?.trim() &&
+      env['SQL_DB_NAME']?.trim() &&
+      env['SQL_USER']?.trim(),
   );
+}
+
+export function assertDatabaseConfiguredForProduction(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  if (env['NODE_ENV'] === 'production' && !isDatabaseConfigured(env)) {
+    throw new Error(
+      'PostgreSQL is not configured. In production, set DATABASE_URL or SQL_HOST, SQL_DB_NAME, and SQL_USER.',
+    );
+  }
 }
 
 export const createPool = () => {
@@ -19,14 +32,21 @@ export const createPool = () => {
     return null;
   }
   if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
-      max: 10,
-      connectionTimeoutMillis: 5000,
-    });
+    const connectionString = process.env['DATABASE_URL']?.trim();
+    global._postgresPool = connectionString
+      ? new Pool({
+          connectionString,
+          max: 10,
+          connectionTimeoutMillis: 5000,
+        })
+      : new Pool({
+          host: process.env['SQL_HOST'],
+          user: process.env['SQL_USER'],
+          password: process.env['SQL_PASSWORD'],
+          database: process.env['SQL_DB_NAME'],
+          max: 10,
+          connectionTimeoutMillis: 5000,
+        });
 
     global._postgresPool.on('error', (err) => {
       console.error('Unexpected error on idle SQL pool client:', err);
@@ -35,6 +55,8 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
+assertDatabaseConfiguredForProduction();
+
 let db: NodePgDatabase<typeof schema>;
 try {
   const pool = createPool();
@@ -42,8 +64,11 @@ try {
     throw new Error('PostgreSQL environment variables not configured');
   }
   db = drizzle(pool, { schema });
-} catch {
-  console.warn('[AI Studio] PostgreSQL not connected — using in-memory fallback store');
+} catch (error) {
+  if (process.env['NODE_ENV'] === 'production') {
+    throw error;
+  }
+  console.warn('[AI Studio] PostgreSQL not connected — using in-memory fallback store (non-production only)');
   const noOp = {
     findMany: async () => [],
     findFirst: async () => null,

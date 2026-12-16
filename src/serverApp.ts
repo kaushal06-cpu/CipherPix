@@ -10,6 +10,7 @@ import {
   verifySpkiAndFingerprint,
 } from './lib/keyVerify.ts';
 import { logEvent, metrics, requestTelemetry } from './lib/monitoring.ts';
+import { getMediaObjectStore } from './lib/objectStorage.ts';
 import {
   buildTotpUri,
   decryptTotpSecret,
@@ -213,6 +214,7 @@ export function createServerApp(options: CreateServerAppOptions = {}) {
       ok: dbReady,
       db: dbReady ? 'ok' : 'unavailable',
       rateLimiterBackend: process.env['REDIS_URL']?.trim() ? 'redis' : 'postgresql',
+      mediaStorageBackend: getMediaObjectStore().backendName,
       uptimeSeconds,
       metrics: {
         requestsTotal: metrics.requestsTotal,

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { and, desc, eq, gt, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { isValidUsername } from '../lib/keyVerify.ts';
 import { recordMetric } from '../lib/monitoring.ts';
+import { getMediaObjectStore, type MediaObjectStore } from '../lib/objectStorage.ts';
 import { dispatchSafeWebhook } from '../lib/webhook.ts';
 import { db, isDatabaseConfigured } from './index.ts';
 import { auditLogs, contacts, drops, notifications, users } from './schema.ts';
@@ -36,18 +37,19 @@ function findMemUserById(userId: number): UserRow | undefined {
   return undefined;
 }
 
-function purgeExpiredMemDrops(): void {
+async function purgeExpiredMemDrops(store: MediaObjectStore): Promise<void> {
   const now = Date.now();
   for (const [id, d] of memState.drops.entries()) {
     if (d.expiresAt.getTime() <= now) {
       memState.drops.delete(id);
+      await store.deleteObject(d.imageStorageKey).catch(() => {});
     }
   }
 }
 
 export async function checkDatabaseReady(): Promise<boolean> {
   if (!isDatabaseConfigured()) {
-    return true;
+    return false;
   }
   try {
     await db.execute(sql`SELECT 1`);
@@ -486,16 +488,27 @@ async function dispatchMetadataWebhook(dropId: string, recipientUserId: number) 
   });
 }
 
-export async function purgeExpiredDrops() {
+function contentTypeForExt(ext: 'png' | 'wav' | 'mp4' | 'webm'): string {
+  if (ext === 'wav') return 'audio/wav';
+  if (ext === 'mp4') return 'video/mp4';
+  if (ext === 'webm') return 'video/webm';
+  return 'image/png';
+}
+
+export async function purgeExpiredDrops(store: MediaObjectStore = getMediaObjectStore()) {
   if (!isDatabaseConfigured()) {
-    purgeExpiredMemDrops();
+    await purgeExpiredMemDrops(store);
     return;
   }
   try {
     const now = new Date();
-    await db
+    const deleted = await db
       .delete(drops)
-      .where(lt(drops.expiresAt, now));
+      .where(lt(drops.expiresAt, now))
+      .returning({ imageStorageKey: drops.imageStorageKey });
+    for (const row of deleted) {
+      await store.deleteObject(row.imageStorageKey).catch(() => {});
+    }
   } catch (error) {
     console.error('Expired drop cleanup failed:', error);
   }
@@ -510,33 +523,40 @@ function inferContainerTypeFromKey(storageKey: string | null | undefined): DropC
   return 'image';
 }
 
-export async function createDrop(params: {
-  senderUserId: number | null;
-  recipientUserId: number | null;
-  mode: 'receiver_key' | 'passphrase' | 'link_fragment';
-  containerType?: DropContainerType;
-  fileExt?: 'png' | 'wav' | 'mp4' | 'webm';
-  disguised: boolean;
-  hasAttachment: boolean;
-  encryptedImageBase64: string;
-  receiptSha256?: string | null;
-  burnAfterReading: boolean;
-  maxAttempts: number;
-  expiresInHours: number;
-}) {
+export async function createDrop(
+  params: {
+    senderUserId: number | null;
+    recipientUserId: number | null;
+    mode: 'receiver_key' | 'passphrase' | 'link_fragment';
+    containerType?: DropContainerType;
+    fileExt?: 'png' | 'wav' | 'mp4' | 'webm';
+    disguised: boolean;
+    hasAttachment: boolean;
+    encryptedImageBase64: string;
+    receiptSha256?: string | null;
+    burnAfterReading: boolean;
+    maxAttempts: number;
+    expiresInHours: number;
+  },
+  store: MediaObjectStore = getMediaObjectStore(),
+) {
+  const dropId = crypto.randomBytes(16).toString('base64url');
+  const rawBuf = Buffer.from(params.encryptedImageBase64, 'base64');
+  const imageSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+  const now = new Date();
+  const expiresAt = new Date(Date.now() + params.expiresInHours * 3600 * 1000);
+  const ext =
+    params.fileExt ??
+    (params.containerType === 'audio'
+      ? 'wav'
+      : params.containerType === 'video'
+        ? 'webm'
+        : 'png');
+  const imageStorageKey = `cipherpix/drops/${dropId}.${ext}`;
+
+  await store.putObject(imageStorageKey, rawBuf, contentTypeForExt(ext));
+
   if (!isDatabaseConfigured()) {
-    const dropId = crypto.randomBytes(16).toString('base64url');
-    const rawBuf = Buffer.from(params.encryptedImageBase64, 'base64');
-    const imageSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
-    const now = new Date();
-    const expiresAt = new Date(Date.now() + params.expiresInHours * 3600 * 1000);
-    const ext =
-      params.fileExt ??
-      (params.containerType === 'audio'
-        ? 'wav'
-        : params.containerType === 'video'
-          ? 'webm'
-          : 'png');
     const created: DropRow = {
       id: dropId,
       senderUserId: params.senderUserId,
@@ -544,8 +564,7 @@ export async function createDrop(params: {
       mode: params.mode,
       disguised: params.disguised,
       hasAttachment: params.hasAttachment,
-      imageStorageKey: `cipherpix/drops/${dropId}.${ext}`,
-      encryptedImageBase64: params.encryptedImageBase64,
+      imageStorageKey,
       imageSha256,
       receiptSha256: params.receiptSha256 ?? null,
       byteSize: rawBuf.byteLength,
@@ -584,19 +603,6 @@ export async function createDrop(params: {
   }
 
   try {
-    const dropId = crypto.randomBytes(16).toString('base64url');
-    const rawBuf = Buffer.from(params.encryptedImageBase64, 'base64');
-    const imageSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
-    const expiresAt = new Date(Date.now() + params.expiresInHours * 3600 * 1000);
-    const ext =
-      params.fileExt ??
-      (params.containerType === 'audio'
-        ? 'wav'
-        : params.containerType === 'video'
-          ? 'webm'
-          : 'png');
-    const imageStorageKey = `cipherpix/drops/${dropId}.${ext}`;
-
     const inserted = await db
       .insert(drops)
       .values({
@@ -607,7 +613,6 @@ export async function createDrop(params: {
         disguised: params.disguised,
         hasAttachment: params.hasAttachment,
         imageStorageKey,
-        encryptedImageBase64: params.encryptedImageBase64,
         imageSha256,
         receiptSha256: params.receiptSha256 ?? null,
         byteSize: rawBuf.byteLength,
@@ -645,6 +650,7 @@ export async function createDrop(params: {
 
     return inserted[0];
   } catch (error) {
+    await store.deleteObject(imageStorageKey).catch(() => {});
     console.error('Create drop failed:', error);
     throw new Error('Failed to store encrypted container.', { cause: error });
   }
@@ -652,7 +658,7 @@ export async function createDrop(params: {
 
 export async function listInboxDrops(recipientUserId: number) {
   if (!isDatabaseConfigured()) {
-    purgeExpiredMemDrops();
+    await purgeExpiredMemDrops(getMediaObjectStore());
     return [...memState.drops.values()]
       .filter((d) => d.recipientUserId === recipientUserId)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
@@ -708,16 +714,21 @@ export async function listInboxDrops(recipientUserId: number) {
   }
 }
 
-export async function getDropForDecrypt(dropId: string, requesterUserId?: number) {
+export async function getDropForDecrypt(
+  dropId: string,
+  requesterUserId?: number,
+  store: MediaObjectStore = getMediaObjectStore(),
+) {
   if (!isDatabaseConfigured()) {
-    purgeExpiredMemDrops();
+    await purgeExpiredMemDrops(store);
     const drop = memState.drops.get(dropId);
     if (!drop) return { status: 'not_found' as const };
-    if (drop.status === 'burned' || !drop.encryptedImageBase64) {
+    if (drop.status === 'burned') {
       return { status: 'burned' as const };
     }
     if (drop.expiresAt.getTime() <= Date.now()) {
       memState.drops.delete(dropId);
+      await store.deleteObject(drop.imageStorageKey).catch(() => {});
       return { status: 'expired' as const };
     }
     if (drop.attemptsUsed >= drop.maxAttempts) {
@@ -725,6 +736,10 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
     }
     if (drop.recipientUserId !== null && drop.recipientUserId !== requesterUserId) {
       return { status: 'forbidden' as const };
+    }
+    const rawMedia = await store.getObject(drop.imageStorageKey);
+    if (!rawMedia) {
+      return { status: 'burned' as const };
     }
     memState.auditLogs.unshift({
       id: memState.nextAuditId++,
@@ -741,7 +756,7 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
         containerType: inferContainerTypeFromKey(drop.imageStorageKey),
         disguised: drop.disguised,
         hasAttachment: drop.hasAttachment,
-        encryptedImageBase64: drop.encryptedImageBase64,
+        encryptedImageBase64: rawMedia.toString('base64'),
         imageSha256: drop.imageSha256,
         byteSize: drop.byteSize,
         burnAfterReading: drop.burnAfterReading,
@@ -755,15 +770,16 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
   }
 
   try {
-    await purgeExpiredDrops();
+    await purgeExpiredDrops(store);
     const rows = await db.select().from(drops).where(eq(drops.id, dropId)).limit(1);
     const drop = rows[0];
     if (!drop) return { status: 'not_found' as const };
-    if (drop.status === 'burned' || !drop.encryptedImageBase64) {
+    if (drop.status === 'burned') {
       return { status: 'burned' as const };
     }
     if (drop.expiresAt.getTime() <= Date.now()) {
       await db.delete(drops).where(eq(drops.id, dropId));
+      await store.deleteObject(drop.imageStorageKey).catch(() => {});
       return { status: 'expired' as const };
     }
     if (drop.attemptsUsed >= drop.maxAttempts) {
@@ -771,6 +787,11 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
     }
     if (drop.recipientUserId !== null && drop.recipientUserId !== requesterUserId) {
       return { status: 'forbidden' as const };
+    }
+
+    const rawMedia = await store.getObject(drop.imageStorageKey);
+    if (!rawMedia) {
+      return { status: 'burned' as const };
     }
 
     await db.insert(auditLogs).values({
@@ -787,7 +808,7 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
         containerType: inferContainerTypeFromKey(drop.imageStorageKey),
         disguised: drop.disguised,
         hasAttachment: drop.hasAttachment,
-        encryptedImageBase64: drop.encryptedImageBase64,
+        encryptedImageBase64: rawMedia.toString('base64'),
         imageSha256: drop.imageSha256,
         byteSize: drop.byteSize,
         burnAfterReading: drop.burnAfterReading,
@@ -804,12 +825,15 @@ export async function getDropForDecrypt(dropId: string, requesterUserId?: number
   }
 }
 
-export async function recordDropAttempt(params: {
-  dropId: string;
-  receiptToken?: string;
-  expectedAttemptsUsed?: number;
-  requesterUserId?: number;
-}): Promise<
+export async function recordDropAttempt(
+  params: {
+    dropId: string;
+    receiptToken?: string;
+    expectedAttemptsUsed?: number;
+    requesterUserId?: number;
+  },
+  store: MediaObjectStore = getMediaObjectStore(),
+): Promise<
   | { status: 'ok'; row: typeof drops.$inferSelect }
   | { status: 'forbidden' | 'invalid_proof' | 'not_found' }
 > {
@@ -842,7 +866,7 @@ export async function recordDropAttempt(params: {
       drop.status = drop.burnAfterReading ? 'burned' : 'decrypted';
       drop.decryptedAt = now;
       if (drop.burnAfterReading) {
-        drop.encryptedImageBase64 = '';
+        await store.deleteObject(drop.imageStorageKey).catch(() => {});
         recordMetric('dropsBurned');
       }
       memState.auditLogs.unshift({
@@ -867,7 +891,7 @@ export async function recordDropAttempt(params: {
     drop.attemptsUsed += 1;
     if (drop.attemptsUsed >= drop.maxAttempts) {
       drop.status = 'burned';
-      drop.encryptedImageBase64 = '';
+      await store.deleteObject(drop.imageStorageKey).catch(() => {});
       recordMetric('dropsBurned');
     }
     memState.auditLogs.unshift({
@@ -902,7 +926,6 @@ export async function recordDropAttempt(params: {
           attemptsUsed: sql`${drops.attemptsUsed} + 1`,
           status: sql`CASE WHEN ${drops.burnAfterReading} THEN 'burned' ELSE 'decrypted' END`,
           decryptedAt: now,
-          encryptedImageBase64: sql`CASE WHEN ${drops.burnAfterReading} THEN '' ELSE ${drops.encryptedImageBase64} END`,
         })
         .where(
           and(
@@ -922,6 +945,7 @@ export async function recordDropAttempt(params: {
       }
 
       if (row.status === 'burned') {
+        await store.deleteObject(row.imageStorageKey).catch(() => {});
         recordMetric('dropsBurned');
       }
       await db.insert(auditLogs).values({
@@ -943,7 +967,6 @@ export async function recordDropAttempt(params: {
       .set({
         attemptsUsed: sql`${drops.attemptsUsed} + 1`,
         status: sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN 'burned' ELSE ${drops.status} END`,
-        encryptedImageBase64: sql`CASE WHEN ${drops.attemptsUsed} + 1 >= ${drops.maxAttempts} THEN '' ELSE ${drops.encryptedImageBase64} END`,
       })
       .where(
         and(
@@ -963,6 +986,7 @@ export async function recordDropAttempt(params: {
     }
 
     if (row.status === 'burned') {
+      await store.deleteObject(row.imageStorageKey).catch(() => {});
       recordMetric('dropsBurned');
     }
     await db.insert(auditLogs).values({
@@ -978,13 +1002,18 @@ export async function recordDropAttempt(params: {
   }
 }
 
-export async function deleteDropById(dropId: string, requesterUserId: number) {
+export async function deleteDropById(
+  dropId: string,
+  requesterUserId: number,
+  store: MediaObjectStore = getMediaObjectStore(),
+) {
   if (!isDatabaseConfigured()) {
     const drop = memState.drops.get(dropId);
     if (!drop || (drop.recipientUserId !== requesterUserId && drop.senderUserId !== requesterUserId)) {
       return null;
     }
     memState.drops.delete(dropId);
+    await store.deleteObject(drop.imageStorageKey).catch(() => {});
     memState.auditLogs.unshift({
       id: memState.nextAuditId++,
       userId: requesterUserId,
@@ -1010,6 +1039,7 @@ export async function deleteDropById(dropId: string, requesterUserId: number) {
       .returning();
 
     if (deleted[0]) {
+      await store.deleteObject(deleted[0].imageStorageKey).catch(() => {});
       await db.insert(auditLogs).values({
         userId: requesterUserId,
         dropId,

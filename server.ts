@@ -3,15 +3,25 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
+import { assertDatabaseConfiguredForProduction } from './src/db/index.ts';
+import { checkDatabaseReady } from './src/db/queries.ts';
 import { initializePersistentSecrets } from './src/lib/secrets.ts';
 import { createServerApp } from './src/serverApp.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env['PORT']) || 3000;
 
 async function startServer() {
+  const isProd = process.env['NODE_ENV'] === 'production';
+  if (isProd) {
+    assertDatabaseConfiguredForProduction();
+    const dbReady = await checkDatabaseReady();
+    if (!dbReady) {
+      throw new Error('PostgreSQL readiness check failed during production startup.');
+    }
+  }
+
   await initializePersistentSecrets();
   const app = createServerApp();
-  const isProd = process.env['NODE_ENV'] === 'production';
 
   if (!isProd) {
     const vite = await createViteServer({
