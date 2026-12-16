@@ -35,6 +35,11 @@ import {
   encodePacketIntoWebmBytes,
   extractPacketFromVideoBytesAuto,
 } from './videoCodec';
+import {
+  extractFragmentKeyFromHash,
+  normalizeFragmentKeyInput,
+  validateLinkFragmentKey,
+} from '../lib/fragmentKey';
 
 test('PBKDF2 iteration count meets 600k+ security requirement', () => {
   assert.ok(PBKDF2_ITERATIONS >= 600_000);
@@ -416,3 +421,54 @@ test('Video MP4 uuid box and WebM EBML Void (unknown & fixed Segment size) round
   const webmPlain2 = await decryptWithPassphrase(webmExt2.packetBytes, 'video-passphrase-2026');
   assert.equal(webmPlain2.message, 'Video container encrypted dispatch #99');
 });
+
+test('URL #k fragment extraction, normalization, validation, and decryption preserve exact key bytes', async () => {
+  const sampleKey = 'j7z1oNuSQjzvLU0XNbzabzbD9vNK5RuZnqUPvzzmPSA';
+  assert.equal(extractFragmentKeyFromHash(`#k=${sampleKey}`), sampleKey);
+  assert.equal(extractFragmentKeyFromHash(`#foo=bar&k=${sampleKey}&baz=1`), sampleKey);
+  assert.equal(extractFragmentKeyFromHash('#other=value'), null);
+  assert.equal(extractFragmentKeyFromHash(''), null);
+
+  assert.equal(normalizeFragmentKeyInput(`  ${sampleKey}  `), sampleKey);
+  assert.equal(normalizeFragmentKeyInput(`#k=${sampleKey}`), sampleKey);
+  assert.equal(normalizeFragmentKeyInput(`k=${sampleKey}`), sampleKey);
+  assert.equal(
+    normalizeFragmentKeyInput(`https://example.com/decrypt/JgAakcFfKGSqpLqcVE63EA#k=${sampleKey}`),
+    sampleKey,
+  );
+
+  const validCheck = validateLinkFragmentKey(sampleKey);
+  assert.equal(validCheck.valid, true);
+  if (validCheck.valid) {
+    assert.equal(validCheck.normalizedKey, sampleKey);
+  }
+
+  const missingCheck = validateLinkFragmentKey('   ');
+  assert.equal(missingCheck.valid, false);
+  if (!missingCheck.valid) {
+    assert.match(missingCheck.error, /Missing #k fragment/);
+  }
+
+  const shortCheck = validateLinkFragmentKey('abc123');
+  assert.equal(shortCheck.valid, false);
+
+  const badCharCheck = validateLinkFragmentKey('invalid!key*with@symbols');
+  assert.equal(badCharCheck.valid, false);
+
+  // Full crypto round-trip using extracted/normalized key from simulated URL hash
+  const { packetBytes, keyBase64Url } = await encryptForLinkFragment({
+    message: 'Shared link #k decryption round-trip payload.',
+    createdAt: 1765800000000,
+  });
+  const simulatedUrl = `https://example.com/decrypt/JgAakcFfKGSqpLqcVE63EA#k=${keyBase64Url}`;
+  const hashPart = new URL(simulatedUrl).hash;
+  const extracted = extractFragmentKeyFromHash(hashPart);
+  assert.ok(extracted);
+  const validated = validateLinkFragmentKey(extracted);
+  assert.equal(validated.valid, true);
+  if (validated.valid) {
+    const decrypted = await decryptWithLinkFragment(packetBytes, validated.normalizedKey);
+    assert.equal(decrypted.message, 'Shared link #k decryption round-trip payload.');
+  }
+});
+

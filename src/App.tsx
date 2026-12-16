@@ -33,6 +33,7 @@ import {
   saveLocalContacts,
   type LocalContact,
 } from './lib/localVault';
+import { extractFragmentKeyFromHash } from './lib/fragmentKey';
 
 type AppView = 'compose' | 'decrypt' | 'inbox' | 'vault' | 'security';
 
@@ -42,19 +43,13 @@ function parseRouteFromLocation(): {
   fragmentKey: string | null;
 } {
   const pathname = window.location.pathname;
-  const hash = window.location.hash;
+  const fragmentKey = extractFragmentKeyFromHash(window.location.hash);
 
-  let fragmentKey: string | null = null;
-  if (hash && hash.includes('k=')) {
-    const params = new URLSearchParams(hash.replace(/^#/, ''));
-    fragmentKey = params.get('k');
-  }
-
-  const decryptMatch = pathname.match(/^\/decrypt\/([^/]+)$/);
+  const decryptMatch = pathname.match(/^\/decrypt\/([^/]+)\/?$/);
   if (decryptMatch) {
     return { view: 'decrypt', dropId: decodeURIComponent(decryptMatch[1]), fragmentKey };
   }
-  if (pathname === '/decrypt') {
+  if (pathname === '/decrypt' || pathname === '/decrypt/') {
     return { view: 'decrypt', dropId: null, fragmentKey };
   }
   if (pathname === '/inbox') return { view: 'inbox', dropId: null, fragmentKey: null };
@@ -64,7 +59,7 @@ function parseRouteFromLocation(): {
 }
 
 export default function App() {
-  const initialRoute = parseRouteFromLocation();
+  const [initialRoute] = useState(() => parseRouteFromLocation());
 
   const [view, setView] = useState<AppView>(initialRoute.view);
   const [activeDropId, setActiveDropId] = useState<string | null>(initialRoute.dropId);
@@ -188,14 +183,18 @@ export default function App() {
   }, [fetchServerData]);
 
   useEffect(() => {
-    const onPopState = () => {
+    const syncRoute = () => {
       const parsed = parseRouteFromLocation();
       setView(parsed.view);
       setActiveDropId(parsed.dropId);
       setFragmentKey(parsed.fragmentKey);
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
   }, []);
 
   function navigate(nextView: AppView, dropId: string | null = null) {
@@ -455,7 +454,7 @@ export default function App() {
             onImageGenerated={(res) => setLastGeneratedPng(res)}
             onGoToDecryptWithResult={(res) => {
               setLastGeneratedPng(res);
-              if (res.linkKeyFragment) setFragmentKey(res.linkKeyFragment);
+              setFragmentKey(res.linkKeyFragment ?? null);
               setPreloadNonce((n) => n + 1);
               navigate('decrypt');
             }}

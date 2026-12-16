@@ -9,9 +9,13 @@ CipherPix lets a user write a message (and optional file attachment), encrypt it
 
 ## Screenshots
 
-| 3-Step Encryption Wizard | Browser-Only Decryption Studio | Threat Model & Packet Spec (Dark Mode) |
-|---|---|---|
-| ![Compose Wizard](docs/screenshots/compose-wizard.png) | ![Decrypt Studio](docs/screenshots/decrypt-studio.png) | ![Threat Model](docs/screenshots/threat-model-dark.png) |
+| Feature | Screenshot | Feature | Screenshot |
+|---|---|---|---|
+| **Compose · Step 1 (Message & Attachment)** | ![Compose Step 1](docs/screenshots/01-compose-step1-message.png) | **Compose · Step 2 (Image LSB Stego)** | ![Compose Image Stego](docs/screenshots/02-compose-step2-image-stego.png) |
+| **Compose · Audio (WAV) Carrier** | ![Audio WAV](docs/screenshots/03-compose-step2-audio-wav.png) | **Compose · Video (MP4/WebM) Carrier** | ![Video WebM](docs/screenshots/04-compose-step2-video-webm.png) |
+| **Compose · Step 3 (Link & QR Output)** | ![Compose Step 3](docs/screenshots/05-compose-step3-output-qr.png) | **Decrypt · Unlock (`#k`, Paste & Remove)** | ![Decrypt Unlock](docs/screenshots/06-decrypt-studio-unlock.png) |
+| **Decrypt · Browser Plaintext Reveal** | ![Decrypt Revealed](docs/screenshots/07-decrypt-studio-revealed.png) | **Vault · ECDH Keypair & Contacts** | ![Vault Keys](docs/screenshots/08-vault-keys-contacts.png) |
+| **Encrypted Inbox** | ![Encrypted Inbox](docs/screenshots/09-inbox-encrypted.png) | **How It Works & Threat Model (Dark)** | ![Threat Model Dark](docs/screenshots/10-threat-model-dark.png) |
 
 ---
 

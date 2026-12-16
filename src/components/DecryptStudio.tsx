@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertTriangle,
   Check,
+  ClipboardPaste,
   Clock,
   Copy,
   Download,
@@ -15,6 +16,7 @@ import {
   ShieldCheck,
   Unlock,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   decryptWithLinkFragment,
@@ -38,6 +40,11 @@ import {
   type ParsedPacket,
 } from '../crypto/packet';
 import { csrfFetch } from '../lib/firebase';
+import {
+  extractFragmentKeyFromHash,
+  normalizeFragmentKeyInput,
+  validateLinkFragmentKey,
+} from '../lib/fragmentKey';
 import { loadEncryptedVaultFromDevice } from '../lib/localVault';
 import type { ContainerCarrierType, GeneratedPngResult } from './ComposeWizard';
 import { CipherPixMark } from './CipherPixLogo';
@@ -87,10 +94,25 @@ export function DecryptStudio({
 
   const [passphrase, setPassphrase] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
-  const [fragmentKey, setFragmentKey] = useState(initialFragmentKey ?? '');
+  const [fragmentKey, setFragmentKey] = useState<string>(() => {
+    if (initialFragmentKey) {
+      const normalized = normalizeFragmentKeyInput(initialFragmentKey);
+      if (normalized) return normalized;
+    }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      const key = params.get('k');
+      if (key && key.trim()) return key.trim();
+    }
+    return '';
+  });
   const [vaultPassword, setVaultPassword] = useState('');
 
   const [decrypting, setDecrypting] = useState(false);
+  const decryptingRef = useRef(false);
+  const passphraseInputRef = useRef<HTMLInputElement | null>(null);
+  const fragmentKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const vaultPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [decrypted, setDecrypted] = useState<DecryptedEnvelope | null>(null);
   const [copiedMsg, setCopiedMsg] = useState(false);
@@ -100,9 +122,30 @@ export function DecryptStudio({
 
   useEffect(() => {
     if (initialFragmentKey) {
-      setFragmentKey(initialFragmentKey);
+      const normalized = normalizeFragmentKeyInput(initialFragmentKey);
+      if (normalized) {
+        setFragmentKey(normalized);
+      }
     }
   }, [initialFragmentKey]);
+
+  useEffect(() => {
+    const syncKeyFromUrlHash = () => {
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      const key = params.get('k') ?? extractFragmentKeyFromHash(window.location.hash);
+      if (key && key.trim()) {
+        setFragmentKey(key.trim());
+      }
+    };
+
+    syncKeyFromUrlHash();
+    window.addEventListener('hashchange', syncKeyFromUrlHash);
+    window.addEventListener('popstate', syncKeyFromUrlHash);
+    return () => {
+      window.removeEventListener('hashchange', syncKeyFromUrlHash);
+      window.removeEventListener('popstate', syncKeyFromUrlHash);
+    };
+  }, [activeDropId]);
 
   // Auto-hide countdown when decrypted plaintext is visible
   useEffect(() => {
@@ -253,8 +296,54 @@ export function DecryptStudio({
     await inspectImageBlob(lastGeneratedPng.blob, lastGeneratedPng.dataUrl);
   }
 
-  async function handleUnlockAndDecrypt() {
-    if (!packetBytes || !parsedPacket) return;
+  async function handlePasteUnlockInput(mode: EncryptionMode) {
+    setDecryptError(null);
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      setDecryptError('Clipboard paste is unavailable here — focus the field and press Ctrl+V / Cmd+V.');
+      return;
+    }
+    try {
+      const clipboardText = await navigator.clipboard.readText();
+      if (!clipboardText) {
+        setDecryptError('Clipboard is empty.');
+        return;
+      }
+      if (mode === EncryptionMode.LinkFragment) {
+        const normalized = normalizeFragmentKeyInput(clipboardText);
+        setFragmentKey(normalized || clipboardText.trim());
+        fragmentKeyInputRef.current?.focus();
+      } else if (mode === EncryptionMode.Passphrase) {
+        setPassphrase(clipboardText);
+        passphraseInputRef.current?.focus();
+      } else {
+        setVaultPassword(clipboardText);
+        vaultPasswordInputRef.current?.focus();
+      }
+    } catch {
+      setDecryptError('Clipboard permission denied — click the input and press Ctrl+V / Cmd+V.');
+      if (mode === EncryptionMode.LinkFragment) fragmentKeyInputRef.current?.focus();
+      else if (mode === EncryptionMode.Passphrase) passphraseInputRef.current?.focus();
+      else vaultPasswordInputRef.current?.focus();
+    }
+  }
+
+  function handleRemoveUnlockInput(mode: EncryptionMode) {
+    setDecryptError(null);
+    if (mode === EncryptionMode.LinkFragment) {
+      setFragmentKey('');
+      fragmentKeyInputRef.current?.focus();
+    } else if (mode === EncryptionMode.Passphrase) {
+      setPassphrase('');
+      passphraseInputRef.current?.focus();
+    } else {
+      setVaultPassword('');
+      vaultPasswordInputRef.current?.focus();
+    }
+  }
+
+  async function handleUnlockAndDecrypt(providedFragmentKey: string = fragmentKey) {
+    if (decryptingRef.current || !packetBytes || !parsedPacket) return;
+    decryptingRef.current = true;
     setDecryptError(null);
     setDecrypting(true);
 
@@ -263,17 +352,16 @@ export function DecryptStudio({
       if (parsedPacket.mode === EncryptionMode.Passphrase) {
         if (!passphrase) {
           setDecryptError('Enter the shared passphrase to decrypt.');
-          setDecrypting(false);
           return;
         }
         result = await decryptWithPassphrase(packetBytes, passphrase);
       } else if (parsedPacket.mode === EncryptionMode.LinkFragment) {
-        if (!fragmentKey.trim()) {
-          setDecryptError('Missing #k fragment decryption key from the secure link.');
-          setDecrypting(false);
+        const keyValidation = validateLinkFragmentKey(providedFragmentKey);
+        if (!keyValidation.valid) {
+          setDecryptError(keyValidation.error);
           return;
         }
-        result = await decryptWithLinkFragment(packetBytes, fragmentKey.trim());
+        result = await decryptWithLinkFragment(packetBytes, keyValidation.normalizedKey);
       } else {
         let privKey = unlockedPrivateKey;
         if (!privKey) {
@@ -357,6 +445,7 @@ export function DecryptStudio({
         }
       }
     } finally {
+      decryptingRef.current = false;
       setDecrypting(false);
     }
   }
@@ -616,14 +705,36 @@ export function DecryptStudio({
 
               {parsedPacket.mode === EncryptionMode.Passphrase && (
                 <div className="space-y-2">
-                  <label
-                    htmlFor="decrypt-passphrase"
-                    className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
-                  >
-                    Enter Shared Passphrase
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="decrypt-passphrase"
+                      className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
+                    >
+                      Enter Shared Passphrase
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handlePasteUnlockInput(EncryptionMode.Passphrase)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[11px] font-semibold text-[var(--cp-ink-muted)] hover:text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
+                      >
+                        <ClipboardPaste className="h-3 w-3" />
+                        <span>Paste</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveUnlockInput(EncryptionMode.Passphrase)}
+                        disabled={!passphrase}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[11px] font-semibold text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 disabled:opacity-40 disabled:pointer-events-none transition-colors duration-150"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  </div>
                   <div className="relative">
                     <input
+                      ref={passphraseInputRef}
                       id="decrypt-passphrase"
                       type={showPassphrase ? 'text' : 'password'}
                       value={passphrase}
@@ -648,17 +759,42 @@ export function DecryptStudio({
 
               {parsedPacket.mode === EncryptionMode.LinkFragment && (
                 <div className="space-y-2">
-                  <label
-                    htmlFor="decrypt-fragment-key"
-                    className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
-                  >
-                    URL Fragment Key (<code className="font-mono text-[var(--cp-ink)]">#k=...</code>)
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="decrypt-fragment-key"
+                      className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
+                    >
+                      URL Fragment Key (<code className="font-mono text-[var(--cp-ink)]">#k=...</code>)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handlePasteUnlockInput(EncryptionMode.LinkFragment)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[11px] font-semibold text-[var(--cp-ink-muted)] hover:text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
+                      >
+                        <ClipboardPaste className="h-3 w-3" />
+                        <span>Paste</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveUnlockInput(EncryptionMode.LinkFragment)}
+                        disabled={!fragmentKey}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[11px] font-semibold text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 disabled:opacity-40 disabled:pointer-events-none transition-colors duration-150"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  </div>
                   <input
+                    ref={fragmentKeyInputRef}
                     id="decrypt-fragment-key"
                     type="text"
                     value={fragmentKey}
                     onChange={(e) => setFragmentKey(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleUnlockAndDecrypt(fragmentKey);
+                    }}
                     placeholder="Auto-filled from #k=... link fragment"
                     className="w-full rounded-lg cp-well px-3.5 py-2.5 text-xs font-mono text-[var(--cp-ink)]"
                   />
@@ -674,13 +810,35 @@ export function DecryptStudio({
                     </div>
                   ) : hasDeviceVault ? (
                     <div className="space-y-2">
-                      <label
-                        htmlFor="decrypt-vault-pw"
-                        className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
-                      >
-                        Device Keypair Vault Password
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="decrypt-vault-pw"
+                          className="block text-xs font-semibold text-[var(--cp-ink-muted)]"
+                        >
+                          Device Keypair Vault Password
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handlePasteUnlockInput(EncryptionMode.ReceiverKey)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[11px] font-semibold text-[var(--cp-ink-muted)] hover:text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
+                          >
+                            <ClipboardPaste className="h-3 w-3" />
+                            <span>Paste</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveUnlockInput(EncryptionMode.ReceiverKey)}
+                            disabled={!vaultPassword}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cp-border)] bg-[var(--cp-surface)] text-[11px] font-semibold text-[var(--cp-ink-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 disabled:opacity-40 disabled:pointer-events-none transition-colors duration-150"
+                          >
+                            <X className="h-3 w-3" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      </div>
                       <input
+                        ref={vaultPasswordInputRef}
                         id="decrypt-vault-pw"
                         type="password"
                         value={vaultPassword}
@@ -713,7 +871,7 @@ export function DecryptStudio({
 
               <button
                 type="button"
-                onClick={handleUnlockAndDecrypt}
+                onClick={() => void handleUnlockAndDecrypt(fragmentKey)}
                 disabled={decrypting}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-60 text-white text-sm font-semibold transition-colors duration-150 whitespace-nowrap"
               >

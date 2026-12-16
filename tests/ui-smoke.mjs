@@ -100,7 +100,74 @@ try {
       await page.getByRole('button', { name: /Decrypt Message/i }).click();
       await page.getByText(videoSecret).waitFor({ timeout: 15000 });
 
-      // 4. HOW IT WORKS CHECK
+      // 4. LINK FRAGMENT (#k=...) DIRECT SHARED URL + MANUAL FALLBACK FLOW
+      const linkSecret = 'Shared URL #k Fragment E2E Payload #777';
+      await page.getByRole('button', { name: 'Compose', exact: true }).click();
+      await page.getByPlaceholder('Write the message you want encrypted inside a lossless image, audio, or video container...').fill(linkSecret);
+      await page.getByRole('button', { name: /Choose Security/i }).click();
+      await page.getByRole('button', { name: 'Link Key (#)', exact: true }).click();
+      await page.getByRole('button', { name: /Encrypt & Encode PNG/i }).click();
+      await page.getByRole('button', { name: /Generate One-Time Secure Link/i }).click();
+      const shareInput = page.getByLabel('Generated secure link');
+      await shareInput.waitFor({ timeout: 10000 });
+      const generatedShareUrl = await shareInput.inputValue();
+      const parsedShareUrl = new URL(generatedShareUrl);
+      const expectedKey = new URLSearchParams(parsedShareUrl.hash.slice(1)).get('k');
+      if (!expectedKey) {
+        throw new Error('Generated share URL is missing #k fragment: ' + generatedShareUrl);
+      }
+
+      // Verify #k secret key is never sent in any backend request
+      const leakedRequests = [];
+      page.on('request', req => {
+        const url = req.url();
+        const body = req.postData() || '';
+        if (url.includes(expectedKey) || body.includes(expectedKey)) {
+          leakedRequests.push(url);
+        }
+      });
+
+      // Open the complete shared URL directly (simulating recipient opening link)
+      await page.goto(generatedShareUrl, { waitUntil: 'networkidle' });
+      const fragInput = page.locator('#decrypt-fragment-key');
+      await fragInput.waitFor({ timeout: 10000 });
+      const prefilledVal = await fragInput.inputValue();
+      if (prefilledVal !== expectedKey) {
+        throw new Error(\`Expected #decrypt-fragment-key to be prefilled with \${expectedKey}, got \${prefilledVal}\`);
+      }
+
+      // Test Remove clears the key and Paste restores it from clipboard
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.evaluate((text) => navigator.clipboard.writeText(text), generatedShareUrl);
+      await page.getByRole('button', { name: 'Remove', exact: true }).click();
+      if ((await fragInput.inputValue()) !== '') {
+        throw new Error('Expected Remove button to clear #decrypt-fragment-key');
+      }
+      await page.getByRole('button', { name: 'Paste', exact: true }).click();
+      await page.waitForFunction(
+        (key) => document.getElementById('decrypt-fragment-key')?.value === key,
+        expectedKey,
+        { timeout: 5000 },
+      );
+
+      // Click Decrypt Message and confirm zero "Missing #k fragment" error and plaintext reveal
+      await page.getByRole('button', { name: /Decrypt Message/i }).click();
+      await page.getByText(linkSecret).waitFor({ timeout: 15000 });
+      await page.getByRole('button', { name: /Hide Now/i }).click();
+
+      // Verify manual fallback: open URL without #k, paste key manually, and decrypt
+      const urlWithoutHash = \`\${parsedShareUrl.origin}\${parsedShareUrl.pathname}\`;
+      await page.goto(urlWithoutHash, { waitUntil: 'networkidle' });
+      await fragInput.waitFor({ timeout: 10000 });
+      await fragInput.fill(expectedKey);
+      await page.getByRole('button', { name: /Decrypt Message/i }).click();
+      await page.getByText(linkSecret).waitFor({ timeout: 15000 });
+
+      if (leakedRequests.length > 0) {
+        throw new Error('Secret #k fragment key leaked to network requests: ' + leakedRequests.join(', '));
+      }
+
+      // 5. HOW IT WORKS CHECK
       await page.getByRole('button', { name: /How It Works/i }).click();
       await page.getByText(/statistical steganalysis/i).waitFor({ timeout: 5000 });
 
