@@ -345,7 +345,7 @@ export function extractPacketFromWebmBytes(webmBytes: Uint8Array): {
 
   // Fallback check if an EBML Void element sits right at EOF after unknown-length subelements
   if (candidates.length === 0) {
-    for (let i = Math.max(segOffset, webmBytes.length - 2_500_000); i + 9 < webmBytes.length; i++) {
+    for (let i = segOffset; i + 9 < webmBytes.length; i++) {
       if (webmBytes[i] === 0xec && webmBytes[i + 1] === 0x01) {
         const sizeInfo = readEbmlVint(webmBytes, i + 1, false);
         if (

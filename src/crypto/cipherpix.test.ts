@@ -40,6 +40,14 @@ import {
   normalizeFragmentKeyInput,
   validateLinkFragmentKey,
 } from '../lib/fragmentKey';
+import {
+  INLINE_ATTACHMENT_MAX_BYTES,
+  MAX_ATTACHMENT_BYTES,
+  decryptLargeFile,
+  encryptLargeFile,
+  formatByteSize,
+  inferAttachmentMedia,
+} from './largeFileCodec';
 
 test('PBKDF2 iteration count meets 600k+ security requirement', () => {
   assert.ok(PBKDF2_ITERATIONS >= 600_000);
@@ -471,4 +479,146 @@ test('URL #k fragment extraction, normalization, validation, and decryption pres
     assert.equal(decrypted.message, 'Shared link #k decryption round-trip payload.');
   }
 });
+
+test('Large attachment codec supports 10 GB capacity, multi-chunk AES-GCM round-trip, streaming sink, and tamper rejection', async () => {
+  assert.equal(MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024 * 1024);
+  assert.equal(formatByteSize(10 * 1024 * 1024 * 1024), '10.00 GB');
+  assert.equal(formatByteSize(2_600_000), '2.48 MB');
+
+  const rawPayload = new Uint8Array(3500);
+  for (let i = 0; i < rawPayload.length; i++) {
+    rawPayload[i] = (i * 31 + 7) & 0xff;
+  }
+  const sourceBlob = new Blob([rawPayload], { type: 'application/octet-stream' });
+
+  // Multi-chunk Blob encryption (4 chunks at 1024 bytes)
+  const encrypted = await encryptLargeFile({
+    file: sourceBlob,
+    name: 'dataset-archive.tar.zst',
+    mimeType: 'application/octet-stream',
+    chunkSize: 1024,
+  });
+
+  assert.equal(encrypted.manifest.totalChunks, 4);
+  assert.equal(encrypted.manifest.size, 3500);
+  assert.ok(encrypted.encryptedBlob);
+
+  // Wrap manifest inside an encrypted CipherPix PNG packet
+  const packet = await encryptWithPassphrase(
+    {
+      message: 'See companion .cpix file',
+      createdAt: 1765800000000,
+      largeAttachment: encrypted.manifest,
+    },
+    'large-attachment-passphrase',
+  );
+  const img = encodeNoisePixels(packet);
+  const extracted = extractPacketFromRgbaAuto(img.rgba);
+  const envelope = await decryptWithPassphrase(
+    extracted.packetBytes,
+    'large-attachment-passphrase',
+  );
+  assert.equal(envelope.largeAttachment?.name, 'dataset-archive.tar.zst');
+
+  // Decrypt multi-chunk .cpix companion file back to exact original bytes
+  const decrypted = await decryptLargeFile({
+    encryptedFile: encrypted.encryptedBlob!,
+    manifest: envelope.largeAttachment!,
+  });
+  assert.ok(decrypted.decryptedBlob);
+  const roundTripBytes = new Uint8Array(await decrypted.decryptedBlob!.arrayBuffer());
+  assert.deepEqual(roundTripBytes, rawPayload);
+
+  // Streaming writable sink mode produces identical decrypted bytes
+  const streamedChunks: Uint8Array[] = [];
+  let closed = false;
+  await decryptLargeFile({
+    encryptedFile: encrypted.encryptedBlob!,
+    manifest: envelope.largeAttachment!,
+    writable: {
+      async write(data) {
+        streamedChunks.push(new Uint8Array(data));
+      },
+      async close() {
+        closed = true;
+      },
+    },
+  });
+  assert.equal(closed, true);
+  assert.equal(streamedChunks.reduce((acc, c) => acc + c.length, 0), rawPayload.length);
+
+  // Tampering with encrypted chunk bytes must fail AES-GCM verification
+  const encBytes = new Uint8Array(await encrypted.encryptedBlob!.arrayBuffer());
+  const tampered = new Uint8Array(encBytes);
+  tampered[60] ^= 0xff;
+  await assert.rejects(
+    () =>
+      decryptLargeFile({
+        encryptedFile: new Blob([tampered]),
+        manifest: envelope.largeAttachment!,
+      }),
+    (err: unknown) => err instanceof DecryptionFailedError,
+  );
+
+  // Truncated .cpix file must fail cleanly
+  await assert.rejects(
+    () =>
+      decryptLargeFile({
+        encryptedFile: new Blob([encBytes.subarray(0, encBytes.length - 20)]),
+        manifest: envelope.largeAttachment!,
+      }),
+    (err: unknown) => err instanceof DecryptionFailedError,
+  );
+});
+
+test('Attachment-only (empty message) video & audio files infer MIME types and round-trip cleanly', async () => {
+  assert.equal(INLINE_ATTACHMENT_MAX_BYTES, 3_000_000);
+
+  // Extension-based media inference even when browser supplies empty or octet-stream MIME
+  assert.deepEqual(inferAttachmentMedia('clip.mp4', ''), {
+    kind: 'video',
+    mimeType: 'video/mp4',
+  });
+  assert.deepEqual(inferAttachmentMedia('recording.m4a', 'application/octet-stream'), {
+    kind: 'audio',
+    mimeType: 'audio/mp4',
+  });
+  assert.deepEqual(inferAttachmentMedia('voice.wav', 'audio/wav'), {
+    kind: 'audio',
+    mimeType: 'audio/wav',
+  });
+  assert.deepEqual(inferAttachmentMedia('photo.webp', ''), {
+    kind: 'image',
+    mimeType: 'image/webp',
+  });
+
+  // Video attachment with zero message text
+  const fakeMp4 = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+  ]);
+  const packet = await encryptWithPassphrase(
+    {
+      message: '',
+      createdAt: 1765800000000,
+      attachment: {
+        name: 'only-video.mp4',
+        mimeType: inferAttachmentMedia('only-video.mp4', '').mimeType,
+        size: fakeMp4.length,
+        data: fakeMp4,
+      },
+    },
+    'attachment-only-passphrase',
+  );
+  const pixelImg = encodeNoisePixels(packet);
+  const extracted = extractPacketFromRgbaAuto(pixelImg.rgba);
+  const decrypted = await decryptWithPassphrase(
+    extracted.packetBytes,
+    'attachment-only-passphrase',
+  );
+  assert.equal(decrypted.message, '');
+  assert.equal(decrypted.attachment?.name, 'only-video.mp4');
+  assert.equal(decrypted.attachment?.mimeType, 'video/mp4');
+  assert.deepEqual(decrypted.attachment?.data, fakeMp4);
+});
+
 

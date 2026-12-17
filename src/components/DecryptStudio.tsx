@@ -9,9 +9,13 @@ import {
   Eye,
   EyeOff,
   FileCheck2,
+  Film,
   Flame,
+  Image as ImageIcon,
   KeyRound,
   Lock,
+  Music,
+  Paperclip,
   ShieldAlert,
   ShieldCheck,
   Unlock,
@@ -39,6 +43,14 @@ import {
   type DecryptedEnvelope,
   type ParsedPacket,
 } from '../crypto/packet';
+import {
+  STREAM_TO_DISK_THRESHOLD_BYTES,
+  decryptLargeFile,
+  formatByteSize,
+  inferAttachmentMedia,
+  type AttachmentMediaKind,
+  type WritableStreamSink,
+} from '../crypto/largeFileCodec';
 import { csrfFetch, parseJsonSafe } from '../lib/firebase';
 import {
   extractFragmentKeyFromHash,
@@ -69,6 +81,14 @@ interface DropMetadata {
   attemptsUsed: number;
   expiresAt: string;
   attemptNonce?: string;
+}
+
+interface DecryptedMediaPreview {
+  url: string;
+  kind: AttachmentMediaKind;
+  name: string;
+  mimeType: string;
+  size: number;
 }
 
 export function DecryptStudio({
@@ -110,15 +130,42 @@ export function DecryptStudio({
 
   const [decrypting, setDecrypting] = useState(false);
   const decryptingRef = useRef(false);
+  const decryptGenerationRef = useRef(0);
   const passphraseInputRef = useRef<HTMLInputElement | null>(null);
   const fragmentKeyInputRef = useRef<HTMLInputElement | null>(null);
   const vaultPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [decrypted, setDecrypted] = useState<DecryptedEnvelope | null>(null);
+  const [decryptedMediaPreview, setDecryptedMediaPreview] =
+    useState<DecryptedMediaPreview | null>(null);
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [autoHideSeconds, setAutoHideSeconds] = useState(60);
 
+  const [selectedCpixFile, setSelectedCpixFile] = useState<File | null>(null);
+  const [largeDecrypting, setLargeDecrypting] = useState(false);
+  const [largeDecryptProgress, setLargeDecryptProgress] = useState<number | null>(null);
+  const [largeDecryptError, setLargeDecryptError] = useState<string | null>(null);
+  const [largeDecryptDoneName, setLargeDecryptDoneName] = useState<string | null>(null);
+
   const hasDeviceVault = Boolean(loadEncryptedVaultFromDevice());
+
+  const clearDecryptedOutput = useCallback(() => {
+    decryptGenerationRef.current += 1;
+    setDecrypted(null);
+    setDecryptedMediaPreview(null);
+    setSelectedCpixFile(null);
+    setLargeDecrypting(false);
+    setLargeDecryptProgress(null);
+    setLargeDecryptError(null);
+    setLargeDecryptDoneName(null);
+  }, []);
+
+  useEffect(() => {
+    if (!decryptedMediaPreview) return;
+    return () => {
+      URL.revokeObjectURL(decryptedMediaPreview.url);
+    };
+  }, [decryptedMediaPreview]);
 
   useEffect(() => {
     if (initialFragmentKey) {
@@ -147,69 +194,73 @@ export function DecryptStudio({
     };
   }, [activeDropId]);
 
-  // Auto-hide countdown when decrypted plaintext is visible
+  // Auto-hide countdown when decrypted plaintext or attachment is visible
   useEffect(() => {
     if (!decrypted) return;
     setAutoHideSeconds(60);
     const timer = window.setInterval(() => {
+      if (largeDecrypting) return;
       setAutoHideSeconds((prev) => {
         if (prev <= 1) {
-          setDecrypted(null);
+          clearDecryptedOutput();
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [decrypted]);
+  }, [decrypted, largeDecrypting, clearDecryptedOutput]);
 
-  const inspectImageBlob = useCallback(async (blob: Blob, previewUrl?: string) => {
-    setParseError(null);
-    setDecryptError(null);
-    setDecrypted(null);
-    setPacketBytes(null);
-    setParsedPacket(null);
-    setCarrierType(null);
+  const inspectImageBlob = useCallback(
+    async (blob: Blob, previewUrl?: string) => {
+      setParseError(null);
+      setDecryptError(null);
+      clearDecryptedOutput();
+      setPacketBytes(null);
+      setParsedPacket(null);
+      setCarrierType(null);
 
-    const headBytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
-    const detected = detectContainerMimeType(headBytes);
-    setPreviewMediaType(detected.mediaType);
+      const headBytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+      const detected = detectContainerMimeType(headBytes);
+      setPreviewMediaType(detected.mediaType);
 
-    if (previewUrl) {
-      setImagePreviewUrl(previewUrl);
-    } else {
-      const reader = new FileReader();
-      reader.onload = () => setImagePreviewUrl(String(reader.result));
-      reader.readAsDataURL(blob);
-    }
-
-    try {
-      if (detected.mediaType === 'audio') {
-        const result = await decodeAudioBlobToPacket(blob);
-        setPacketBytes(result.packetBytes);
-        setParsedPacket(result.parsed);
-        setCarrierType(result.carrier);
-      } else if (detected.mediaType === 'video') {
-        const result = await decodeVideoBlobToPacket(blob);
-        setPacketBytes(result.packetBytes);
-        setParsedPacket(result.parsed);
-        setCarrierType(result.carrier);
+      if (previewUrl) {
+        setImagePreviewUrl(previewUrl);
       } else {
-        const result = await decodePngBlobToPacket(blob);
-        setPacketBytes(result.packetBytes);
-        setParsedPacket(result.parsed);
-        setCarrierType(result.carrier);
+        const reader = new FileReader();
+        reader.onload = () => setImagePreviewUrl(String(reader.result));
+        reader.readAsDataURL(blob);
       }
-    } catch (err) {
-      if (err instanceof ImageCorruptedError) {
-        setParseError(err.message);
-      } else {
-        setParseError(
-          'Unable to extract CipherPix packet from this media file. Ensure it was not lossily compressed.',
-        );
+
+      try {
+        if (detected.mediaType === 'audio') {
+          const result = await decodeAudioBlobToPacket(blob);
+          setPacketBytes(result.packetBytes);
+          setParsedPacket(result.parsed);
+          setCarrierType(result.carrier);
+        } else if (detected.mediaType === 'video') {
+          const result = await decodeVideoBlobToPacket(blob);
+          setPacketBytes(result.packetBytes);
+          setParsedPacket(result.parsed);
+          setCarrierType(result.carrier);
+        } else {
+          const result = await decodePngBlobToPacket(blob);
+          setPacketBytes(result.packetBytes);
+          setParsedPacket(result.parsed);
+          setCarrierType(result.carrier);
+        }
+      } catch (err) {
+        if (err instanceof ImageCorruptedError) {
+          setParseError(err.message);
+        } else {
+          setParseError(
+            'Unable to extract CipherPix packet from this media file. Ensure it was not lossily compressed.',
+          );
+        }
       }
-    }
-  }, []);
+    },
+    [clearDecryptedOutput],
+  );
 
   useEffect(() => {
     if (preloadNonce > 0 && lastGeneratedPng && !activeDropId) {
@@ -231,7 +282,7 @@ export function DecryptStudio({
     let cancelled = false;
     setLoadingDrop(true);
     setDropLoadError(null);
-    setDecrypted(null);
+    clearDecryptedOutput();
 
     csrfFetch(`/api/drops/${encodeURIComponent(activeDropId)}`)
       .then(async (res) => {
@@ -271,7 +322,7 @@ export function DecryptStudio({
     return () => {
       cancelled = true;
     };
-  }, [activeDropId, inspectImageBlob]);
+  }, [activeDropId, inspectImageBlob, clearDecryptedOutput]);
 
   async function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -387,9 +438,46 @@ export function DecryptStudio({
         result = await decryptWithReceiverKey(packetBytes, privKey);
       }
 
+      setSelectedCpixFile(null);
+      setLargeDecryptError(null);
+      setLargeDecryptDoneName(null);
+      setLargeDecryptProgress(null);
+
+      if (result.attachment) {
+        const mediaInfo = inferAttachmentMedia(result.attachment.name, result.attachment.mimeType);
+        const copy = new Uint8Array(result.attachment.data);
+        const attBlob = new Blob([copy.buffer], { type: mediaInfo.mimeType });
+        setDecryptedMediaPreview({
+          url: URL.createObjectURL(attBlob),
+          kind: mediaInfo.kind,
+          name: result.attachment.name || 'attachment',
+          mimeType: mediaInfo.mimeType,
+          size: result.attachment.size,
+        });
+      } else {
+        setDecryptedMediaPreview(null);
+      }
+
       setDecrypted(result);
       setPassphrase('');
       setVaultPassword('');
+
+      if (
+        result.largeAttachment &&
+        lastGeneratedPng?.largeAttachment?.encryptedBlob &&
+        lastGeneratedPng.largeAttachment.name === result.largeAttachment.name &&
+        lastGeneratedPng.largeAttachment.size === result.largeAttachment.size
+      ) {
+        const companionFile = new File(
+          [lastGeneratedPng.largeAttachment.encryptedBlob],
+          `${result.largeAttachment.name}.cpix`,
+          { type: 'application/octet-stream' },
+        );
+        setSelectedCpixFile(companionFile);
+        if (result.largeAttachment.size <= STREAM_TO_DISK_THRESHOLD_BYTES) {
+          void decryptCompanionBlobToPreview(companionFile, result.largeAttachment, false);
+        }
+      }
 
       if (dropMeta && result.receiptToken) {
         const res = await csrfFetch(`/api/drops/${encodeURIComponent(dropMeta.id)}/attempt`, {
@@ -459,12 +547,23 @@ export function DecryptStudio({
     setTimeout(() => setCopiedMsg(false), 2000);
   }
 
-  function handleDownloadAttachment() {
+  function handleDownloadPreviewMedia() {
+    if (decryptedMediaPreview) {
+      const a = document.createElement('a');
+      a.href = decryptedMediaPreview.url;
+      a.download = decryptedMediaPreview.name || 'attachment';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
     if (!decrypted?.attachment) return;
+    const mediaInfo = inferAttachmentMedia(
+      decrypted.attachment.name,
+      decrypted.attachment.mimeType,
+    );
     const copy = new Uint8Array(decrypted.attachment.data);
-    const blob = new Blob([copy.buffer], {
-      type: decrypted.attachment.mimeType || 'application/octet-stream',
-    });
+    const blob = new Blob([copy.buffer], { type: mediaInfo.mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -473,6 +572,108 @@ export function DecryptStudio({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  }
+
+  async function decryptCompanionBlobToPreview(
+    encryptedFile: Blob,
+    manifest: NonNullable<DecryptedEnvelope['largeAttachment']>,
+    triggerDownload: boolean,
+  ) {
+    const startGeneration = decryptGenerationRef.current;
+    setLargeDecryptError(null);
+    setLargeDecryptDoneName(null);
+    setLargeDecrypting(true);
+    setLargeDecryptProgress(0);
+
+    try {
+      let writable: WritableStreamSink | undefined;
+      let savedFileName: string | undefined;
+
+      const pickerFn = (
+        window as unknown as {
+          showSaveFilePicker?: (opts?: {
+            suggestedName?: string;
+          }) => Promise<{
+            name: string;
+            createWritable: () => Promise<WritableStreamSink>;
+          }>;
+        }
+      ).showSaveFilePicker;
+
+      if (
+        manifest.size > STREAM_TO_DISK_THRESHOLD_BYTES &&
+        typeof pickerFn === 'function'
+      ) {
+        try {
+          const handle = await pickerFn({ suggestedName: manifest.name });
+          savedFileName = handle.name;
+          writable = await handle.createWritable();
+        } catch (pickerErr) {
+          if (pickerErr instanceof Error && pickerErr.name === 'AbortError') {
+            setLargeDecrypting(false);
+            setLargeDecryptProgress(null);
+            return;
+          }
+        }
+      }
+
+      const out = await decryptLargeFile({
+        encryptedFile,
+        manifest,
+        writable,
+        onProgress: (p) => {
+          if (startGeneration === decryptGenerationRef.current) {
+            setLargeDecryptProgress(p.percent);
+          }
+        },
+      });
+
+      if (startGeneration !== decryptGenerationRef.current) {
+        return;
+      }
+
+      if (out.decryptedBlob) {
+        const mediaInfo = inferAttachmentMedia(manifest.name, manifest.mimeType);
+        const typedBlob =
+          out.decryptedBlob.type === mediaInfo.mimeType
+            ? out.decryptedBlob
+            : new Blob([out.decryptedBlob], { type: mediaInfo.mimeType });
+        const previewUrl = URL.createObjectURL(typedBlob);
+        setDecryptedMediaPreview({
+          url: previewUrl,
+          kind: mediaInfo.kind,
+          name: manifest.name || 'decrypted-attachment',
+          mimeType: mediaInfo.mimeType,
+          size: manifest.size,
+        });
+        if (triggerDownload) {
+          const a = document.createElement('a');
+          a.href = previewUrl;
+          a.download = manifest.name || 'decrypted-attachment';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        setLargeDecryptDoneName(manifest.name);
+      } else {
+        setLargeDecryptDoneName(savedFileName || manifest.name);
+      }
+    } catch (err) {
+      if (startGeneration === decryptGenerationRef.current) {
+        setLargeDecryptError(
+          err instanceof Error ? err.message : 'Failed to decrypt .cpix companion attachment.',
+        );
+      }
+    } finally {
+      if (startGeneration === decryptGenerationRef.current) {
+        setLargeDecrypting(false);
+      }
+    }
+  }
+
+  async function handleDecryptLargeCompanion() {
+    if (!decrypted?.largeAttachment || !selectedCpixFile) return;
+    await decryptCompanionBlobToPreview(selectedCpixFile, decrypted.largeAttachment, true);
   }
 
   const modeLabel =
@@ -897,7 +1098,7 @@ export function DecryptStudio({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setDecrypted(null)}
+                    onClick={clearDecryptedOutput}
                     className="px-3 py-1.5 rounded-lg border border-[var(--cp-border)] font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] transition-colors duration-150"
                   >
                     Hide Now
@@ -905,32 +1106,168 @@ export function DecryptStudio({
                 </div>
               </div>
 
-              <div className="cp-well rounded-lg p-4 text-sm sm:text-[15px] text-[var(--cp-ink)] whitespace-pre-wrap break-words leading-relaxed">
-                {decrypted.message || '(No text body — file attachment only)'}
-              </div>
+              {(decrypted.message.trim().length > 0 ||
+                (!decryptedMediaPreview && !decrypted.attachment && !decrypted.largeAttachment)) && (
+                <div className="cp-well rounded-lg p-4 text-sm sm:text-[15px] text-[var(--cp-ink)] whitespace-pre-wrap break-words leading-relaxed">
+                  {decrypted.message || '(Empty message)'}
+                </div>
+              )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCopyDecrypted}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--cp-ink)] text-[var(--cp-bg)] text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-90 transition-opacity duration-150"
-                  >
-                    {copiedMsg ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedMsg ? 'Copied Plaintext' : 'Copy Message'}</span>
-                  </button>
+              {decryptedMediaPreview && (
+                <div
+                  data-testid="decrypted-attachment-preview"
+                  className="rounded-xl border border-[var(--cp-border)] bg-[var(--cp-well)] p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-semibold text-[var(--cp-ink)] min-w-0">
+                      {decryptedMediaPreview.kind === 'video' ? (
+                        <Film className="h-4 w-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                      ) : decryptedMediaPreview.kind === 'audio' ? (
+                        <Music className="h-4 w-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                      ) : decryptedMediaPreview.kind === 'image' ? (
+                        <ImageIcon className="h-4 w-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                      ) : (
+                        <Paperclip className="h-4 w-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                      )}
+                      <span className="truncate">{decryptedMediaPreview.name}</span>
+                    </div>
+                    <span className="font-mono tabular-nums text-[var(--cp-ink-muted)] shrink-0">
+                      {decryptedMediaPreview.mimeType} · {formatByteSize(decryptedMediaPreview.size)}
+                    </span>
+                  </div>
 
-                  {decrypted.attachment && (
+                  {decryptedMediaPreview.kind === 'video' && (
+                    <div className="rounded-lg bg-black overflow-hidden">
+                      <video
+                        controls
+                        playsInline
+                        src={decryptedMediaPreview.url}
+                        aria-label={`Decrypted video attachment: ${decryptedMediaPreview.name}`}
+                        className="w-full max-h-80"
+                      />
+                    </div>
+                  )}
+
+                  {decryptedMediaPreview.kind === 'audio' && (
+                    <div className="rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] p-3">
+                      <audio
+                        controls
+                        src={decryptedMediaPreview.url}
+                        aria-label={`Decrypted audio attachment: ${decryptedMediaPreview.name}`}
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+
+                  {decryptedMediaPreview.kind === 'image' && (
+                    <div className="rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface)] p-2 flex items-center justify-center max-h-80 overflow-hidden">
+                      <img
+                        src={decryptedMediaPreview.url}
+                        alt={`Decrypted image attachment: ${decryptedMediaPreview.name}`}
+                        className="max-h-72 max-w-full object-contain rounded"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={handleDownloadAttachment}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-xs font-semibold whitespace-nowrap shrink-0"
+                      onClick={handleDownloadPreviewMedia}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-xs font-semibold whitespace-nowrap shrink-0 hover:bg-blue-100 dark:hover:bg-blue-950/60 transition-colors duration-150"
                     >
                       <Download className="h-3.5 w-3.5" />
                       <span>
-                        Download {decrypted.attachment.name} (
-                        {(decrypted.attachment.size / 1024).toFixed(1)} KB)
+                        Download {decryptedMediaPreview.name} (
+                        {formatByteSize(decryptedMediaPreview.size)})
                       </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {decrypted.largeAttachment && !decryptedMediaPreview && (
+                <div className="pt-4 border-t border-[var(--cp-border)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--cp-ink)]">
+                      Large Encrypted Attachment: {decrypted.largeAttachment.name}
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--cp-ink-muted)]">
+                      {formatByteSize(decrypted.largeAttachment.size)} ·{' '}
+                      {decrypted.largeAttachment.totalChunks.toLocaleString()} chunks
+                    </span>
+                  </div>
+
+                  {largeDecrypting ? (
+                    <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                      Decrypting &amp; verifying attached media ({largeDecryptProgress ?? 0}%)...
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label
+                        htmlFor="decrypt-large-cpix"
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-well)] text-xs font-semibold text-[var(--cp-ink)] hover:border-[var(--cp-border-strong)] cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>
+                          {selectedCpixFile
+                            ? selectedCpixFile.name
+                            : 'Select Encrypted .cpix File'}
+                        </span>
+                      </label>
+                      <input
+                        id="decrypt-large-cpix"
+                        type="file"
+                        accept=".cpix,application/octet-stream"
+                        onChange={(e) => {
+                          setSelectedCpixFile(e.target.files?.[0] ?? null);
+                          setLargeDecryptError(null);
+                          setLargeDecryptDoneName(null);
+                        }}
+                        className="sr-only"
+                      />
+
+                      {selectedCpixFile && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDecryptLargeCompanion()}
+                          disabled={largeDecrypting}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>Decrypt &amp; Preview Attachment</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {largeDecryptDoneName && (
+                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                      Authenticated &amp; saved decrypted file: {largeDecryptDoneName}
+                    </p>
+                  )}
+
+                  {largeDecryptError && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400">
+                      {largeDecryptError}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {decrypted.message.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleCopyDecrypted}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--cp-ink)] text-[var(--cp-bg)] text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-90 transition-opacity duration-150"
+                    >
+                      {copiedMsg ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedMsg ? 'Copied Plaintext' : 'Copy Message'}</span>
                     </button>
                   )}
                 </div>

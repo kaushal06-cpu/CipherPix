@@ -47,6 +47,16 @@ import {
   type VideoCarrierType,
 } from '../crypto/videoCodec';
 import type { StegoAnalysisResult } from '../crypto/stego';
+import type { DecryptedEnvelope } from '../crypto/packet';
+import {
+  INLINE_ATTACHMENT_MAX_BYTES,
+  MAX_ATTACHMENT_BYTES,
+  STREAM_TO_DISK_THRESHOLD_BYTES,
+  encryptLargeFile,
+  formatByteSize,
+  inferAttachmentMedia,
+  type WritableStreamSink,
+} from '../crypto/largeFileCodec';
 import { authFetch, csrfFetch, parseJsonSafe } from '../lib/firebase';
 import type { LocalContact } from '../lib/localVault';
 import { QrCodeCanvas } from './QrCodeCanvas';
@@ -80,6 +90,12 @@ export interface GeneratedPngResult {
   receiptSha256: string;
   linkKeyFragment?: string;
   recipientHandle?: string;
+  largeAttachment?: {
+    name: string;
+    size: number;
+    encryptedBlob?: Blob;
+    savedFileName?: string;
+  };
 }
 
 export interface ServerContact {
@@ -184,8 +200,11 @@ export function ComposeWizard({
     name: string;
     mimeType: string;
     size: number;
-    data: Uint8Array;
+    file?: File;
+    data?: Uint8Array;
+    isStreamed: boolean;
   } | null>(null);
+  const [encryptProgress, setEncryptProgress] = useState<number | null>(null);
 
   // Step 2 state
   const [mode, setMode] = useState<ModeChoice>('passphrase');
@@ -262,7 +281,11 @@ export function ComposeWizard({
 
   const estimatedPayloadBytes = useMemo(() => {
     const msgBytes = new TextEncoder().encode(message).length;
-    const attBytes = attachment?.size ?? 0;
+    const attBytes = attachment
+      ? attachment.isStreamed
+        ? 320 // Chunked file manifest + 256-bit key lives inside container; encrypted .cpix streams separately
+        : attachment.size
+      : 0;
     return msgBytes + attBytes + 140; // Envelope JSON + CPIX header + AES tag + CRC32
   }, [message, attachment]);
 
@@ -327,19 +350,37 @@ export function ComposeWizard({
 
   async function handleAttachmentUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 1_500_000) {
-      setErrorMsg('Attachment must be 1.5 MB or smaller to fit cleanly in a media container.');
+    if (file.size <= 0) {
+      setErrorMsg('Attached file is empty (0 bytes).');
+      return;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setErrorMsg('Attachment must be 10 GB or smaller.');
       return;
     }
     setErrorMsg(null);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    setAttachment({
-      name: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size,
-      data: bytes,
-    });
+    const { mimeType } = inferAttachmentMedia(file.name, file.type);
+    if (file.size <= INLINE_ATTACHMENT_MAX_BYTES) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      setAttachment({
+        name: file.name,
+        mimeType,
+        size: file.size,
+        file,
+        data: bytes,
+        isStreamed: false,
+      });
+    } else {
+      setAttachment({
+        name: file.name,
+        mimeType,
+        size: file.size,
+        file,
+        isStreamed: true,
+      });
+    }
   }
 
   async function handleCoverUpload(e: ChangeEvent<HTMLInputElement>) {
@@ -457,13 +498,74 @@ export function ComposeWizard({
     }
 
     setEncrypting(true);
+    setEncryptProgress(null);
     try {
+      let streamWritable: WritableStreamSink | undefined;
+      let savedCpixName: string | undefined;
+
+      if (attachment?.isStreamed && attachment.file) {
+        const pickerFn = (
+          window as unknown as {
+            showSaveFilePicker?: (opts?: {
+              suggestedName?: string;
+            }) => Promise<{
+              name: string;
+              createWritable: () => Promise<WritableStreamSink>;
+            }>;
+          }
+        ).showSaveFilePicker;
+
+        if (
+          attachment.size > STREAM_TO_DISK_THRESHOLD_BYTES &&
+          typeof pickerFn === 'function'
+        ) {
+          try {
+            const handle = await pickerFn({
+              suggestedName: `${attachment.name}.cpix`,
+            });
+            savedCpixName = handle.name;
+            streamWritable = await handle.createWritable();
+          } catch (pickerErr) {
+            if (pickerErr instanceof Error && pickerErr.name === 'AbortError') {
+              setEncrypting(false);
+              return;
+            }
+            // Fall back to in-memory Blob assembly if picker fails for another reason
+          }
+        }
+      }
+
+      let largeAttachmentManifest: DecryptedEnvelope['largeAttachment'];
+      let encryptedLargeBlob: Blob | undefined;
+
+      if (attachment?.isStreamed && attachment.file) {
+        setEncryptProgress(0);
+        const encryptedLarge = await encryptLargeFile({
+          file: attachment.file,
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          writable: streamWritable,
+          onProgress: (p) => setEncryptProgress(p.percent),
+        });
+        largeAttachmentManifest = encryptedLarge.manifest;
+        encryptedLargeBlob = encryptedLarge.encryptedBlob;
+      }
+
       const receiptProof = await generateReceiptProof();
-      const envelope = {
+      const envelope: DecryptedEnvelope = {
         message,
         createdAt: Date.now(),
         receiptToken: receiptProof.receiptToken,
-        attachment: attachment ?? undefined,
+        attachment:
+          attachment && !attachment.isStreamed && attachment.data
+            ? {
+                name: attachment.name,
+                mimeType: attachment.mimeType,
+                size: attachment.size,
+                data: attachment.data,
+              }
+            : undefined,
+        largeAttachment: largeAttachmentManifest,
       };
 
       let packetBytes: Uint8Array;
@@ -484,6 +586,16 @@ export function ComposeWizard({
         packetBytes = linkEnc.packetBytes;
         linkKeyFragment = linkEnc.keyBase64Url;
       }
+
+      const largeAttachmentResult =
+        attachment?.isStreamed && largeAttachmentManifest
+          ? {
+              name: attachment.name,
+              size: attachment.size,
+              encryptedBlob: encryptedLargeBlob,
+              savedFileName: savedCpixName,
+            }
+          : undefined;
 
       let generated: GeneratedPngResult;
 
@@ -512,6 +624,7 @@ export function ComposeWizard({
           receiptSha256: receiptProof.receiptSha256,
           linkKeyFragment,
           recipientHandle: recipientLabel || recipientQuery || undefined,
+          largeAttachment: largeAttachmentResult,
         };
       } else if (mediaType === 'audio') {
         const encoded = await encodePacketToAudioBlob(packetBytes, {
@@ -535,6 +648,7 @@ export function ComposeWizard({
           receiptSha256: receiptProof.receiptSha256,
           linkKeyFragment,
           recipientHandle: recipientLabel || recipientQuery || undefined,
+          largeAttachment: largeAttachmentResult,
         };
       } else {
         const encoded = await encodePacketToVideoBlob(packetBytes, {
@@ -557,6 +671,7 @@ export function ComposeWizard({
           receiptSha256: receiptProof.receiptSha256,
           linkKeyFragment,
           recipientHandle: recipientLabel || recipientQuery || undefined,
+          largeAttachment: largeAttachmentResult,
         };
       }
 
@@ -569,6 +684,7 @@ export function ComposeWizard({
       setErrorMsg(err instanceof Error ? err.message : 'Encryption or media encoding failed.');
     } finally {
       setEncrypting(false);
+      setEncryptProgress(null);
     }
   }
 
@@ -808,14 +924,19 @@ export function ComposeWizard({
                     className="sr-only"
                   />
                   {attachment ? (
-                    <div className="flex items-center gap-2 text-xs text-[var(--cp-ink-muted)]">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--cp-ink-muted)]">
                       <span className="truncate max-w-[180px] font-semibold text-[var(--cp-ink)]">
                         {attachment.name}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
-                        {(attachment.size / 1024).toFixed(1)} KB
+                        {formatByteSize(attachment.size)}
                       </span>
+                      {attachment.isStreamed && (
+                        <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
+                          (Streamed 4 MB AES-GCM chunks → .cpix + container key)
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => setAttachment(null)}
@@ -827,7 +948,7 @@ export function ComposeWizard({
                     </div>
                   ) : (
                     <span className="text-xs text-[var(--cp-ink-muted)]">
-                      Encrypted with the same AES-256-GCM key (max 1.5 MB)
+                      Encrypted with the same AES-256-GCM key (max 10 GB)
                     </span>
                   )}
                 </div>
@@ -1602,7 +1723,9 @@ export function ComposeWizard({
                   <Lock className="h-4 w-4" />
                   <span>
                     {encrypting
-                      ? 'Encrypting in Browser...'
+                      ? encryptProgress !== null
+                        ? `Encrypting File (${encryptProgress}%)...`
+                        : 'Encrypting in Browser...'
                       : mediaType === 'image'
                         ? 'Encrypt & Encode PNG'
                         : mediaType === 'audio'
@@ -1841,6 +1964,30 @@ export function ComposeWizard({
                   </button>
                 )}
 
+                {result.largeAttachment?.encryptedBlob && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blob = result.largeAttachment?.encryptedBlob;
+                      if (!blob) return;
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${result.largeAttachment!.name}.cpix`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 text-xs font-semibold text-blue-800 dark:text-blue-300 transition-colors duration-150 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>
+                      Download Encrypted .cpix ({formatByteSize(result.largeAttachment.encryptedBlob.size)})
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => onGoToDecryptWithResult(result)}
@@ -1850,6 +1997,22 @@ export function ComposeWizard({
                   <span>Test in Decrypt Page</span>
                 </button>
               </div>
+
+              {result.largeAttachment && (
+                <div className="rounded-lg border border-blue-300/70 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3.5 py-2.5 text-xs text-blue-950 dark:text-blue-200 space-y-1">
+                  <p className="font-semibold">
+                    Large Encrypted Attachment ({formatByteSize(result.largeAttachment.size)})
+                  </p>
+                  <p className="leading-relaxed">
+                    {result.largeAttachment.savedFileName
+                      ? `Streamed & saved directly to "${result.largeAttachment.savedFileName}". `
+                      : 'Download the encrypted .cpix companion file above. '}
+                    Send the <strong>.cpix</strong> file along with this CipherPix media container
+                    or one-time secure link—the container holds the 256-bit decryption key and
+                    chunk integrity manifest.
+                  </p>
+                </div>
+              )}
 
               {errorMsg && (
                 <div

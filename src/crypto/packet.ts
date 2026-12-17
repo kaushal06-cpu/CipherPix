@@ -20,6 +20,16 @@ export interface ParsedPacket {
   authTag: Uint8Array;
 }
 
+export interface LargeAttachmentManifest {
+  name: string;
+  mimeType: string;
+  size: number;
+  chunkSize: number;
+  totalChunks: number;
+  fileIdBase64Url: string;
+  keyBase64Url: string;
+}
+
 export interface DecryptedEnvelope {
   message: string;
   createdAt: number;
@@ -30,6 +40,7 @@ export interface DecryptedEnvelope {
     size: number;
     data: Uint8Array;
   };
+  largeAttachment?: LargeAttachmentManifest;
 }
 
 export function buildPacketAad(params: {
@@ -214,6 +225,7 @@ export function encodeEnvelope(envelope: DecryptedEnvelope): Uint8Array {
           size: envelope.attachment.size,
         }
       : undefined,
+    ...(envelope.largeAttachment ? { largeAttachment: envelope.largeAttachment } : {}),
   };
   const metaBytes = encoder.encode(JSON.stringify(meta));
   const attBytes = envelope.attachment?.data ?? new Uint8Array(0);
@@ -243,6 +255,7 @@ export function decodeEnvelope(bytes: Uint8Array): DecryptedEnvelope {
     createdAt: number;
     receiptToken?: string;
     attachment?: { name: string; mimeType: string; size: number };
+    largeAttachment?: LargeAttachmentManifest;
   };
   const attBytes = bytes.slice(4 + metaLen);
   return {
@@ -257,5 +270,6 @@ export function decodeEnvelope(bytes: Uint8Array): DecryptedEnvelope {
           data: attBytes,
         }
       : undefined,
+    ...(meta.largeAttachment ? { largeAttachment: meta.largeAttachment } : {}),
   };
 }

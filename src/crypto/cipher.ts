@@ -343,7 +343,8 @@ export async function encryptWithPassphrase(
   const subtle = getCrypto().subtle;
   const salt = randomBytes(16);
   const iv = randomBytes(IV_LENGTH);
-  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
+  const flags =
+    (envelope.attachment || envelope.largeAttachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
   const aad = buildPacketAad({
     version: PACKET_VERSION,
     mode: EncryptionMode.Passphrase,
@@ -470,7 +471,8 @@ export async function encryptForReceiver(
   );
 
   const iv = randomBytes(IV_LENGTH);
-  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
+  const flags =
+    (envelope.attachment || envelope.largeAttachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
   const aad = buildPacketAad({
     version: PACKET_VERSION,
     mode: EncryptionMode.ReceiverKey,
@@ -573,7 +575,8 @@ export async function encryptForLinkFragment(
   const keyBase64Url = toBase64Url(rawKey);
   rawKey.fill(0);
   const iv = randomBytes(IV_LENGTH);
-  const flags = (envelope.attachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
+  const flags =
+    (envelope.attachment || envelope.largeAttachment ? 1 : 0) | (options?.burnHint ? 2 : 0);
   const salt = new Uint8Array(0);
   const aad = buildPacketAad({
     version: PACKET_VERSION,

@@ -167,7 +167,78 @@ try {
         throw new Error('Secret #k fragment key leaked to network requests: ' + leakedRequests.join(', '));
       }
 
-      // 5. HOW IT WORKS CHECK
+      // 5. ATTACHMENT-ONLY (EMPTY MESSAGE) AUDIO & VIDEO DECRYPTION PREVIEW FLOW
+      // Compose with audio attachment only (empty message)
+      await page.getByRole('button', { name: 'Compose', exact: true }).click();
+      await page.evaluate(() => {
+        // Build minimal 16-bit PCM WAV (~0.1s) in browser
+        const samples = 4410;
+        const buf = new ArrayBuffer(44 + samples * 2);
+        const v = new DataView(buf);
+        const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+        writeStr(0, 'RIFF');
+        v.setUint32(4, 36 + samples * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true);
+        v.setUint16(22, 1, true);
+        v.setUint32(24, 44100, true);
+        v.setUint32(28, 88200, true);
+        v.setUint16(32, 2, true);
+        v.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        v.setUint32(40, samples * 2, true);
+        const file = new File([buf], 'voice-only-note.wav', { type: 'audio/wav' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const input = document.getElementById('compose-attachment');
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await page.getByText('voice-only-note.wav').waitFor({ timeout: 5000 });
+      await page.getByRole('button', { name: /Choose Security/i }).click();
+      await page.getByRole('button', { name: 'Passphrase', exact: true }).click();
+      await page.getByPlaceholder('Enter a strong passphrase to share separately...').fill('audio-only-passphrase');
+      await page.getByRole('button', { name: /Encrypt & Encode PNG/i }).click();
+      await page.getByRole('button', { name: /Test in Decrypt Page/i }).click();
+      await page.getByPlaceholder('Passphrase provided by sender...').waitFor({ timeout: 10000 });
+      await page.getByPlaceholder('Passphrase provided by sender...').fill('audio-only-passphrase');
+      await page.getByRole('button', { name: /Decrypt Message/i }).click();
+      const audioPreview = page.getByTestId('decrypted-attachment-preview');
+      await audioPreview.waitFor({ timeout: 15000 });
+      await audioPreview.getByText('voice-only-note.wav', { exact: true }).waitFor({ timeout: 5000 });
+      await audioPreview.locator('audio[controls]').waitFor({ timeout: 5000 });
+
+      // Compose with video attachment only (empty message)
+      await page.getByRole('button', { name: 'Compose', exact: true }).click();
+      await page.evaluate(() => {
+        const fakeMp4 = new Uint8Array([
+          0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+          0x00, 0x00, 0x00, 0x00, 0x6d, 0x70, 0x34, 0x32, 0x69, 0x73, 0x6f, 0x6d,
+        ]);
+        const file = new File([fakeMp4], 'clip-only.mp4', { type: '' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const input = document.getElementById('compose-attachment');
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await page.getByText('clip-only.mp4').waitFor({ timeout: 5000 });
+      await page.getByRole('button', { name: /Choose Security/i }).click();
+      await page.getByRole('button', { name: 'Passphrase', exact: true }).click();
+      await page.getByPlaceholder('Enter a strong passphrase to share separately...').fill('video-only-passphrase');
+      await page.getByRole('button', { name: /Encrypt & Encode PNG/i }).click();
+      await page.getByRole('button', { name: /Test in Decrypt Page/i }).click();
+      await page.getByPlaceholder('Passphrase provided by sender...').waitFor({ timeout: 10000 });
+      await page.getByPlaceholder('Passphrase provided by sender...').fill('video-only-passphrase');
+      await page.getByRole('button', { name: /Decrypt Message/i }).click();
+      const videoPreview = page.getByTestId('decrypted-attachment-preview');
+      await videoPreview.waitFor({ timeout: 15000 });
+      await videoPreview.getByText('clip-only.mp4', { exact: true }).waitFor({ timeout: 5000 });
+      await videoPreview.locator('video[controls]').waitFor({ timeout: 5000 });
+
+      // 6. HOW IT WORKS CHECK
       await page.getByRole('button', { name: /How It Works/i }).click();
       await page.getByText(/statistical steganalysis/i).waitFor({ timeout: 5000 });
 
